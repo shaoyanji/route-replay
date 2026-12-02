@@ -57,3 +57,44 @@ jobs:
 
       - name: version prints
         run: /tmp/routereplay version
+
+  services:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: rr
+          POSTGRES_PASSWORD: rr
+          POSTGRES_DB: rr
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U rr -d rr"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      DATABASE_URL: postgres://rr:rr@localhost:5432/rr?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+          cache: true
+
+      - name: vet (integration build)
+        run: go vet -tags integration ./db/... ./services/...
+
+      - name: integration tests against Postgres
+        run: go test -race -tags integration -count=1 ./db/... ./services/...
+
+      - name: migrate, seed and dry-run end to end
+        run: |
+          go run ./services/api migrate up
+          go run ./services/api seed
+          go run ./services/worker --dry-run
+          go run ./services/worker --dry-run --dataset testdata/intents.json --source builtin:split
+
+      - name: build service images
+        run: |
+          docker build -f services/api/Dockerfile -t route-replay/api:ci .
+          docker build -f services/worker/Dockerfile -t route-replay/worker:ci .
