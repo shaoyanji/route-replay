@@ -118,18 +118,35 @@ func runReaper(self string, uid, gid uint32) error {
 	}
 }
 
-// killVisible SIGKILLs every process of uid currently listed in /proc.
+// killVisible SIGKILLs every process of uid currently listed in /proc. Each
+// pid is pinned with a pidfd and its owner rechecked before signalling, so a
+// pid recycled to another process after the scan is never hit.
 func killVisible(uid uint32) {
 	ents, err := os.ReadDir("/proc")
 	if err != nil {
 		return
 	}
 	for _, e := range ents {
-		if pid, err := strconv.Atoi(e.Name()); err == nil && ownedBy(pid, uid) {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || !ownedBy(pid, uid) {
+			continue
 		}
+		fd, _, errno := syscall.Syscall(sysPidfdOpen, uintptr(pid), 0, 0)
+		if errno != 0 {
+			continue
+		}
+		if ownedBy(pid, uid) {
+			_, _, _ = syscall.Syscall6(sysPidfdSendSignal, fd, uintptr(syscall.SIGKILL), 0, 0, 0, 0)
+		}
+		_ = syscall.Close(int(fd))
 	}
 }
+
+// Syscall numbers shared by every Linux architecture (Linux 5.3+).
+const (
+	sysPidfdSendSignal = 424
+	sysPidfdOpen       = 434
+)
 
 // Reap sends SIGKILL to every process the caller may signal except itself:
 // run as a sandbox uid, that is everything a strategy started.
