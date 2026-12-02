@@ -286,7 +286,7 @@ Working today:
 - regression mode: `diff` with `--fail-on-regression` for a CI gate
 - stable public API in `pkg/routereplay` for third-party submissions
 - five reference strategies, plus a runnable example submission
-- 78 tests across router, replay, score, diff, strategies, report, version, CLI and public API
+- 77 tests across router, replay, score, diff, strategies, report, version, CLI and public API
 
 Not in v0.0.1 (see [ROADMAP.md](ROADMAP.md)):
 
