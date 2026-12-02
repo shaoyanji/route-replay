@@ -117,27 +117,38 @@ func TestDatasetDedupeAndScoping(t *testing.T) {
 	if f.ds.SHA256 == "" || f.ds.IntentCount != 8 || f.ds.WindowFrom == nil {
 		t.Fatalf("dataset %+v", f.ds)
 	}
-	_, err := f.st.CreateDataset(ctx, store.NewDataset{OrgID: f.orgB, Parsed: parsed(t, nil)})
-	var dup *store.DuplicateDatasetError
-	if !errors.As(err, &dup) || dup.ExistingID != "" {
-		t.Fatalf("cross-org duplicate must not reveal a private id: %v %+v", err, dup)
+	// Org A's upload is private, so org B's identical upload must succeed:
+	// a conflict would reveal that org A holds this content.
+	copyB, err := f.st.CreateDataset(ctx, store.NewDataset{OrgID: f.orgB, Parsed: parsed(t, nil)})
+	if err != nil || copyB.ID == f.ds.ID || copyB.SHA256 != f.ds.SHA256 {
+		t.Fatalf("cross-org private upload: %+v %v", copyB, err)
 	}
+	var dup *store.DuplicateDatasetError
 	_, err = f.st.CreateDataset(ctx, store.NewDataset{OrgID: f.orgA, Parsed: parsed(t, nil)})
 	if !errors.As(err, &dup) || dup.ExistingID != f.ds.ID {
 		t.Fatalf("same-org duplicate: %v", err)
 	}
+	if _, err := f.st.GetDataset(ctx, f.orgA, copyB.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("org A read org B's private copy: %v", err)
+	}
 	if _, err := f.st.GetDataset(ctx, f.orgB, f.ds.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("org B read org A private dataset: %v", err)
 	}
-	if list, _ := f.st.ListDatasets(ctx, f.orgB); len(list) != 0 {
-		t.Fatalf("org B lists %d datasets", len(list))
+	if list, _ := f.st.ListDatasets(ctx, f.orgB); len(list) != 1 || list[0].ID != copyB.ID {
+		t.Fatalf("org B lists %+v", list)
 	}
-	pub, err := f.st.CreateDataset(ctx, store.NewDataset{OrgID: f.orgA, IsPublic: true, Parsed: parsed(t, func(m map[string]any) { m["name"] = "public" })})
+	other := func(m map[string]any) { m["intents"] = m["intents"].([]any)[:4] }
+	pub, err := f.st.CreateDataset(ctx, store.NewDataset{OrgID: f.orgA, IsPublic: true, Parsed: parsed(t, other)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if list, _ := f.st.ListDatasets(ctx, f.orgB); len(list) != 1 || list[0].ID != pub.ID {
+	if list, _ := f.st.ListDatasets(ctx, f.orgB); len(list) != 2 {
 		t.Fatalf("public dataset not visible to org B: %+v", list)
+	}
+	// A visible public dataset is a duplicate for everyone, with its id.
+	_, err = f.st.CreateDataset(ctx, store.NewDataset{OrgID: f.orgB, Parsed: parsed(t, other)})
+	if !errors.As(err, &dup) || dup.ExistingID != pub.ID {
+		t.Fatalf("duplicate of public dataset: %v", err)
 	}
 	_, content, err := f.st.DatasetContent(ctx, f.ds.ID)
 	if err != nil || string(content) != string(parsed(t, nil).Canonical) {

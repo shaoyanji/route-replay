@@ -169,10 +169,9 @@ func (s *Store) StrategyByName(ctx context.Context, orgID, name string) (Strateg
 	return st, nil
 }
 
-// DatasetBySHA returns the dataset with a content hash, without a visibility
-// check (seeding use).
-func (s *Store) DatasetBySHA(ctx context.Context, sha string) (Dataset, error) {
-	d, err := scanDataset(s.pool.QueryRow(ctx, `SELECT `+datasetCols+` FROM datasets d WHERE d.content_sha256 = $1`, sha))
+// DatasetBySHA returns an org's own dataset with a content hash (seeding use).
+func (s *Store) DatasetBySHA(ctx context.Context, orgID, sha string) (Dataset, error) {
+	d, err := scanDataset(s.pool.QueryRow(ctx, `SELECT `+datasetCols+` FROM datasets d WHERE d.org_id = $1 AND d.content_sha256 = $2`, orgID, sha))
 	if err != nil {
 		return Dataset{}, notFoundIfNoRows(err, "dataset by sha")
 	}

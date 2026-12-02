@@ -84,7 +84,7 @@ func Run(ctx context.Context, st *store.Store, o Options) (Result, error) {
 	var dup *store.DuplicateDatasetError
 	switch {
 	case errors.As(err, &dup):
-		if d, err = st.DatasetBySHA(ctx, parsed.SHA256); err != nil {
+		if d, err = st.DatasetBySHA(ctx, res.ReferenceOrgID, parsed.SHA256); err != nil {
 			return res, err
 		}
 	case err != nil:

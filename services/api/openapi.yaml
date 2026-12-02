@@ -59,7 +59,7 @@ paths:
         "201":
           description: Created
           content: {application/json: {schema: {type: object, required: [dataset], properties: {dataset: {$ref: "#/components/schemas/DatasetDetail"}}}}}
-        "409": {description: Same content already uploaded (`duplicate_dataset`; `existing_id` set when visible to the caller), content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "409": {description: Same content already visible to the caller, in its own org or public (`duplicate_dataset`, with `existing_id`). Other orgs' private datasets never conflict, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "413": {description: Over the plan's dataset-size limit (`dataset_too_large`), content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "422": {description: Fails harness validation (`invalid_dataset`), content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         default: {$ref: "#/components/responses/Error"}
@@ -397,4 +397,4 @@ components:
             code: {type: string, enum: [unauthorized, rate_limited, not_found, invalid_request, invalid_source, invalid_dataset, dataset_too_large, payload_too_large, duplicate_dataset, strategy_conflict, quota_exceeded, unsupported_media_type, invalid_signature, invalid_event, stripe_disabled, internal]}
             message: {type: string}
             request_id: {type: string}
-            existing_id: {type: string, description: On duplicate_dataset, when the existing dataset is visible to the caller}
+            existing_id: {type: string, description: On duplicate_dataset, the id of the visible dataset with the same content}

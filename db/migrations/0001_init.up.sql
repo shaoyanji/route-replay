@@ -75,14 +75,16 @@ CREATE TABLE blobs (
 );
 
 -- content_sha256 is the hash of the canonical form of the dataset (see
--- services/internal/datasets), and is globally unique: one set of intents has
--- one leaderboard, however many times it is uploaded.
+-- services/internal/datasets). It is unique per org, and unique among public
+-- datasets: one set of intents has one public leaderboard. It is deliberately
+-- not globally unique, so an upload never reveals that another org privately
+-- holds the same content.
 CREATE TABLE datasets (
     id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     org_id         uuid NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
     name           text NOT NULL,
     description    text NOT NULL DEFAULT '',
-    content_sha256 text NOT NULL UNIQUE CHECK (content_sha256 ~ '^[0-9a-f]{64}$'),
+    content_sha256 text NOT NULL CHECK (content_sha256 ~ '^[0-9a-f]{64}$'),
     intent_count   integer NOT NULL CHECK (intent_count > 0),
     chain          text NOT NULL DEFAULT '',
     window_from    timestamptz,
@@ -91,8 +93,10 @@ CREATE TABLE datasets (
     storage_uri    text NOT NULL,
     is_public      boolean NOT NULL DEFAULT false,
     created_by     uuid REFERENCES users (id) ON DELETE SET NULL,
-    created_at     timestamptz NOT NULL DEFAULT now()
+    created_at     timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (org_id, content_sha256)
 );
+CREATE UNIQUE INDEX datasets_public_sha_idx ON datasets (content_sha256) WHERE is_public;
 CREATE INDEX datasets_org_idx ON datasets (org_id, created_at DESC);
 CREATE INDEX datasets_public_idx ON datasets (created_at DESC) WHERE is_public;
 

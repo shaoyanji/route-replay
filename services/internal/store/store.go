@@ -40,7 +40,8 @@ var (
 )
 
 // DuplicateDatasetError is returned when a dataset with the same content hash
-// already exists. ExistingID is set only when the caller may see that dataset.
+// is already visible to the caller (its own org's, or a public one).
+// ExistingID is that dataset. Other orgs' private datasets never conflict.
 type DuplicateDatasetError struct {
 	SHA256     string
 	ExistingID string

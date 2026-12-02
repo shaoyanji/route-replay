@@ -98,6 +98,22 @@ func (s *Store) CreateDataset(ctx context.Context, in NewDataset) (Dataset, erro
 			ON CONFLICT (sha256) DO NOTHING`, p.SHA256, p.Canonical, len(p.Canonical)); err != nil {
 			return fmt.Errorf("store: write dataset blob: %w", err)
 		}
+		// Only datasets the caller can already see count as duplicates, so
+		// the answer never depends on another org's private uploads.
+		visible := func() (*DuplicateDatasetError, error) {
+			var id string
+			err := tx.QueryRow(ctx, `SELECT id FROM datasets WHERE content_sha256 = $1 AND (org_id = $2 OR is_public)
+				ORDER BY (org_id = $2) DESC, created_at, id LIMIT 1`, p.SHA256, in.OrgID).Scan(&id)
+			if err != nil {
+				return nil, err
+			}
+			return &DuplicateDatasetError{SHA256: p.SHA256, ExistingID: id}, nil
+		}
+		if dup, err := visible(); err == nil {
+			return dup
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("store: check duplicate dataset: %w", err)
+		}
 		var userID *string
 		if in.UserID != "" {
 			userID = &in.UserID
@@ -106,17 +122,15 @@ func (s *Store) CreateDataset(ctx context.Context, in NewDataset) (Dataset, erro
 			INSERT INTO datasets AS d (org_id, name, description, content_sha256, intent_count, chain,
 				window_from, window_to, size_bytes, storage_uri, is_public, created_by)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-			ON CONFLICT (content_sha256) DO NOTHING
+			ON CONFLICT DO NOTHING
 			RETURNING `+datasetCols,
 			in.OrgID, p.Dataset.Name, p.Dataset.Description, p.SHA256, len(p.Dataset.Intents), p.Dataset.Chain,
 			p.WindowFrom, p.WindowTo, len(p.Canonical), datasets.StorageURI(p.SHA256), in.IsPublic, userID))
 		if errors.Is(err, pgx.ErrNoRows) {
-			dup := &DuplicateDatasetError{SHA256: p.SHA256}
-			var id, owner string
-			var public bool
-			if err := tx.QueryRow(ctx, `SELECT id, org_id, is_public FROM datasets WHERE content_sha256 = $1`, p.SHA256).
-				Scan(&id, &owner, &public); err == nil && (owner == in.OrgID || public) {
-				dup.ExistingID = id
+			// A concurrent upload of the same content won the race.
+			dup, err := visible()
+			if err != nil {
+				return fmt.Errorf("store: dataset insert conflicted: %w", err)
 			}
 			return dup
 		}

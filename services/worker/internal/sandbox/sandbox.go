@@ -148,9 +148,11 @@ func tail(s string) string {
 }
 
 // capped is a buffer that stops accepting writes past max, so a chatty
-// strategy cannot exhaust the worker's memory.
+// strategy cannot exhaust the worker's memory. The buffer is a field, not
+// embedded: an embedded bytes.Buffer would promote ReadFrom, and io.Copy
+// (which os/exec uses to drain the child's pipes) would then bypass Write.
 type capped struct {
-	bytes.Buffer
+	buf      bytes.Buffer
 	max      int64
 	overflow bool
 }
@@ -159,9 +161,15 @@ func (c *capped) Write(p []byte) (int, error) {
 	if c.overflow {
 		return 0, io.ErrShortWrite
 	}
-	if int64(c.Len()+len(p)) > c.max {
+	if int64(c.buf.Len()+len(p)) > c.max {
 		c.overflow = true
 		return 0, io.ErrShortWrite
 	}
-	return c.Buffer.Write(p)
+	return c.buf.Write(p)
 }
+
+// Bytes returns what was written.
+func (c *capped) Bytes() []byte { return c.buf.Bytes() }
+
+// String returns what was written, as a string.
+func (c *capped) String() string { return c.buf.String() }
