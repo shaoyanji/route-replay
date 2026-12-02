@@ -259,6 +259,10 @@ fmt.Println(m.String())
 `pkg/routereplay` is the stable surface. Everything under `internal/` may change
 between minor versions.
 
+## Web app
+
+The leaderboard site, submit flow and docs live in [`web/`](web/README.md) (Next.js). `cd web && npm ci && npm run dev` runs it against fixture data.
+
 ## Development
 
 ```sh
