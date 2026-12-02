@@ -1,0 +1,5 @@
+bin/
+*.test
+*.out
+report.md
+report.json
