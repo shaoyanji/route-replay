@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -119,7 +120,7 @@ func run(args []string) error {
 		}
 		users = sandbox.NewUserPool(uint32(*uidBase), uint32(max(*concurrency, 1)), uint32(*sandboxGID))
 	case os.Geteuid() == 0:
-		log.Warn("running as root without --sandbox-uid-base: strategies will run as root")
+		return errors.New("refusing to run submitted strategies as root: set --sandbox-uid-base (SANDBOX_UID_BASE) or run the worker as an unprivileged user")
 	default:
 		log.Info("strategies run as the worker's own user; run as root with --sandbox-uid-base to isolate them")
 	}
