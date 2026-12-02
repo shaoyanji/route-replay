@@ -94,7 +94,7 @@ DATABASE_URL=… go test -tags integration ./db/... ./services/...   # real Post
 | `SEED_DATASET` | api seed | Dataset file to publish (default `testdata/intents.json`) |
 | `HARNESS_SRC` | worker | Checkout of this module that submitted strategies are compiled against |
 | `BUILD_CACHE_DIR` | worker | Built-strategy cache, keyed by source hash |
-| `SANDBOX_UID_BASE`, `SANDBOX_GID` | worker | When the worker is root: strategies run as uids `base … base+concurrency-1` (default 61000, gid 65534). 0 disables |
+| `SANDBOX_UID_BASE`, `SANDBOX_GID` | worker | Worker must be root: strategies run as uids `base … base+concurrency-1`, gid `SANDBOX_GID` (default 65534). The image sets 61000; unset or 0 disables. The worker binary must be world-executable (not `go run`) |
 | `GIT_ALLOWED_HOSTS` | worker | Hosts git sources may be fetched from (default github.com, gitlab.com, codeberg.org, bitbucket.org; `*` = any host with only public addresses) |
 | `STRIPE_WEBHOOK_SECRET` | api | Enables `POST /v1/webhooks/stripe` (otherwise 503) |
 | `STRIPE_PRICE_TEAM`, `STRIPE_PRICE_ENTERPRISE` | api | Stripe price ids that map to plans |

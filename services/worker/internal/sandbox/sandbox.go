@@ -28,6 +28,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -78,6 +79,28 @@ func (p *UserPool) acquire(ctx context.Context) (uint32, error) {
 
 func (p *UserPool) release(uid uint32) { p.free <- uid }
 
+// CheckRunnableByOthers reports whether the worker binary can be executed by
+// a sandbox uid: the binary and every directory above it must be
+// executable by others. A binary from `go run` (under a 0700 temp dir) is not.
+func CheckRunnableByOthers() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("sandbox: locate worker binary: %w", err)
+	}
+	for p := exe; ; p = filepath.Dir(p) {
+		fi, err := os.Stat(p)
+		if err != nil {
+			return fmt.Errorf("sandbox: stat %s: %w", p, err)
+		}
+		if fi.Mode().Perm()&0o001 == 0 {
+			return fmt.Errorf("sandbox: %s is not executable by sandbox uids; install the worker binary somewhere world-executable or unset SANDBOX_UID_BASE", p)
+		}
+		if p == filepath.Dir(p) {
+			return nil
+		}
+	}
+}
+
 // DefaultLimits are conservative limits for one replay.
 func DefaultLimits() Limits {
 	return Limits{CPU: 30 * time.Second, MemoryBytes: 1 << 30, Wall: 60 * time.Second, MaxOutputBytes: 64 << 20}
@@ -104,10 +127,6 @@ func IsFailure(err error) bool {
 // EnterArg is the argv[1] that puts the worker binary in sandbox-exec mode.
 const EnterArg = "sandbox-exec"
 
-// ReapArg is the argv[1] that makes the worker binary kill every process of
-// the uid it runs as (see Reap).
-const ReapArg = "sandbox-reap"
-
 // Exec runs argv under lim with stdin as input and returns its stdout.
 // self is the worker binary that implements Enter; empty means os.Executable.
 func Exec(ctx context.Context, self string, lim Limits, argv []string, stdin []byte) ([]byte, error) {
@@ -131,10 +150,14 @@ func Exec(ctx context.Context, self string, lim Limits, argv []string, stdin []b
 		if uid, err = lim.Users.acquire(ctx); err != nil {
 			return nil, err
 		}
-		defer lim.Users.release(uid)
 		// Anything the strategy left running (even outside its process
-		// group) dies before the uid is reused.
-		defer reap(self, uid, lim.Users.gid)
+		// group) dies before the uid is reused. A uid that cannot be
+		// cleaned is never handed out again.
+		defer func() {
+			if reapUID(uid) == nil {
+				lim.Users.release(uid)
+			}
+		}()
 		if err := os.Chown(scratch, int(uid), int(lim.Users.gid)); err != nil {
 			return nil, fmt.Errorf("sandbox: chown scratch dir: %w", err)
 		}

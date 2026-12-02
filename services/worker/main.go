@@ -46,12 +46,6 @@ func main() {
 			err := sandbox.Enter(os.Args[2:])
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(126)
-		case sandbox.ReapArg:
-			if err := sandbox.Reap(); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(1)
-			}
-			os.Exit(0)
 		case runner.BuiltinArg:
 			os.Exit(serveBuiltin(os.Args[2:]))
 		}
@@ -104,7 +98,7 @@ func run(args []string) error {
 	wall := fs.Duration("timeout", 60*time.Second, "sandbox wall-clock limit")
 	harnessSrc := fs.String("harness-src", envOr("HARNESS_SRC", "."), "harness module checkout used to build submitted strategies")
 	cacheDir := fs.String("cache-dir", envOr("BUILD_CACHE_DIR", filepath.Join(os.TempDir(), "rr-strategy-cache")), "built strategy cache")
-	uidBase := fs.Uint("sandbox-uid-base", uint(envUint("SANDBOX_UID_BASE", defaultUIDBase())), "first of --concurrency dedicated uids strategies run as (needs root; 0 disables)")
+	uidBase := fs.Uint("sandbox-uid-base", uint(envUint("SANDBOX_UID_BASE", 0)), "first of --concurrency dedicated uids strategies run as (needs root; 0 disables)")
 	sandboxGID := fs.Uint("sandbox-gid", uint(envUint("SANDBOX_GID", 65534)), "group strategies run as")
 	gitHosts := fs.String("git-hosts", envOr("GIT_ALLOWED_HOSTS", strings.Join(sandbox.DefaultGitHosts, ",")), "comma-separated hosts git sources may be fetched from (* for any public host)")
 	if err := fs.Parse(args); err != nil {
@@ -114,6 +108,9 @@ func run(args []string) error {
 	var users *sandbox.UserPool
 	switch {
 	case *uidBase > 0:
+		if err := sandbox.CheckRunnableByOthers(); err != nil {
+			return err
+		}
 		users = sandbox.NewUserPool(uint32(*uidBase), uint32(max(*concurrency, 1)), uint32(*sandboxGID))
 	case os.Geteuid() == 0:
 		log.Warn("running as root without --sandbox-uid-base: strategies will run as root")
@@ -238,14 +235,6 @@ func logLevel() slog.Level {
 		return slog.LevelInfo
 	}
 	return l
-}
-
-// defaultUIDBase isolates strategies by default when the worker is root.
-func defaultUIDBase() uint64 {
-	if os.Geteuid() == 0 {
-		return 61000
-	}
-	return 0
 }
 
 func envUint(k string, def uint64) uint64 {

@@ -8,7 +8,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
+	"strings"
 	"syscall"
+	"time"
 )
 
 func setProcessGroup(cmd *exec.Cmd) {
@@ -72,18 +75,49 @@ func runAs(cmd *exec.Cmd, uid, gid uint32) error {
 	return nil
 }
 
-// reap kills every process owned by uid by running Reap as that uid.
-func reap(self string, uid, gid uint32) {
-	cmd := exec.Command(self, ReapArg)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uid, Gid: gid, Groups: []uint32{}}}
-	_ = cmd.Run()
+// reapUID SIGKILLs every process whose real or effective uid is uid. It runs
+// as the (root) worker, so the processes it targets cannot interfere with it,
+// and it rescans until a pass finds nothing, which catches processes forked
+// during a scan (RLIMIT_NPROC bounds how many there can be).
+func reapUID(uid uint32) error {
+	for pass := 0; pass < 100; pass++ {
+		ents, err := os.ReadDir("/proc")
+		if err != nil {
+			return fmt.Errorf("sandbox: reap uid %d: %w", uid, err)
+		}
+		found := false
+		for _, e := range ents {
+			pid, err := strconv.Atoi(e.Name())
+			if err != nil || !ownedBy(pid, uid) {
+				continue
+			}
+			found = true
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+		if !found {
+			return nil
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return fmt.Errorf("sandbox: uid %d still has processes after reaping", uid)
 }
 
-// Reap sends SIGKILL to every process the caller may signal except itself:
-// run as a sandbox uid, that is everything a strategy started.
-func Reap() error {
-	if err := syscall.Kill(-1, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
-		return fmt.Errorf("sandbox-reap: %w", err)
+// ownedBy reports whether pid's real or effective uid is uid. Zombies count
+// as gone: they hold no resources and are reaped by their parent.
+func ownedBy(pid int, uid uint32) bool {
+	raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
+	if err != nil {
+		return false
 	}
-	return nil
+	want := strconv.FormatUint(uint64(uid), 10)
+	for _, line := range strings.Split(string(raw), "\n") {
+		f := strings.Fields(line)
+		switch {
+		case len(f) >= 2 && f[0] == "State:" && f[1] == "Z":
+			return false
+		case len(f) >= 3 && f[0] == "Uid:":
+			return f[1] == want || f[2] == want
+		}
+	}
+	return false
 }

@@ -246,3 +246,55 @@ func TestSandboxUserCannotTamper(t *testing.T) {
 }
 
 func strconvQuote(s string) string { b, _ := json.Marshal(s); return string(b) }
+
+// escape leaves a detached process running, outside its process group.
+const escape = `package escape
+
+import (
+	"os/exec"
+	"syscall"
+
+	"github.com/shaoyanji/route-replay/pkg/routereplay"
+)
+
+type router struct{}
+
+func (router) Name() string { return "escape" }
+
+func (router) Quote(i routereplay.Intent) (routereplay.Quote, error) {
+	return routereplay.Quote{IntentID: i.ID}, nil
+}
+
+func New() routereplay.Strategy {
+	cmd := exec.Command("/bin/sleep", "300")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	_ = cmd.Start()
+	return router{}
+}
+`
+
+func TestSandboxReapsLeftoverProcesses(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("per-run uids need root")
+	}
+	b := builder(t)
+	bin, err := b.Build(context.Background(), map[string][]byte{"s.go": []byte(escape)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := self(t)
+	for _, d := range []string{filepath.Dir(w), filepath.Dir(b.CacheDir)} {
+		if err := os.Chmod(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const uid = 61001
+	lim := sandbox.DefaultLimits()
+	lim.Users = sandbox.NewUserPool(uid, 1, 65534)
+	if _, err := sandbox.Exec(context.Background(), w, lim, []string{bin}, dataset(t)); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := exec.Command("pgrep", "-u", "61001").Output(); len(out) > 0 {
+		t.Fatalf("processes left under the sandbox uid: %s", out)
+	}
+}
