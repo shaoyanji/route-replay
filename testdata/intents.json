@@ -1,0 +1,89 @@
+{
+  "name": "sample: 8 intents across three pairs",
+  "description": "A small synthetic dataset for testing the harness. Not real market data.",
+  "chain": "ethereum",
+  "from": 1764000000,
+  "to": 1764000420,
+  "intents": [
+    {
+      "id": "i-001",
+      "timestamp": 1764000000,
+      "trader": "0xTrader",
+      "token_in": { "symbol": "USDC", "address": "0xA0b8", "chain": "ethereum", "decimals": 6 },
+      "token_out": { "symbol": "WETH", "address": "0xC02a", "chain": "ethereum", "decimals": 18 },
+      "amount_in": { "token": { "symbol": "USDC", "address": "0xA0b8", "chain": "ethereum", "decimals": 6 }, "units": "1000000000" },
+      "min_out": { "token": { "symbol": "WETH", "address": "0xC02a", "chain": "ethereum", "decimals": 18 }, "units": "400000000000000" },
+      "chain": "ethereum"
+    },
+    {
+      "id": "i-002",
+      "timestamp": 1764000060,
+      "trader": "0xTrader",
+      "token_in": { "symbol": "WETH", "address": "0xC02a", "chain": "ethereum", "decimals": 18 },
+      "token_out": { "symbol": "USDC", "address": "0xA0b8", "chain": "ethereum", "decimals": 6 },
+      "amount_in": { "token": { "symbol": "WETH", "address": "0xC02a", "chain": "ethereum", "decimals": 18 }, "units": "500000000000000000" },
+      "min_out": { "token": { "symbol": "USDC", "address": "0xA0b8", "chain": "ethereum", "decimals": 6 }, "units": "1240000000" },
+      "chain": "ethereum"
+    },
+    {
+      "id": "i-003",
+      "timestamp": 1764000120,
+      "trader": "0xTrader",
+      "token_in": { "symbol": "USDC", "address": "0xA0b8", "chain": "ethereum", "decimals": 6 },
+      "token_out": { "symbol": "DAI", "address": "0x6B17", "chain": "ethereum", "decimals": 18 },
+      "amount_in": { "token": { "symbol": "USDC", "address": "0xA0b8", "chain": "ethereum", "decimals": 6 }, "units": "2500000000" },
+      "min_out": { "token": { "symbol": "DAI", "address": "0x6B17", "chain": "ethereum", "decimals": 18 }, "units": "2495000000000000000000" },
+      "chain": "ethereum"
+    },
+    {
+      "id": "i-004",
+      "timestamp": 1764000180,
+      "trader": "0xTrader",
+      "token_in": { "symbol": "DAI", "address": "0x6B17", "chain": "ethereum", "decimals": 18 },
+      "token_out": { "symbol": "USDC", "address": "0xA0b8", "chain": "ethereum", "decimals": 6 },
+      "amount_in": { "token": { "symbol": "DAI", "address": "0x6B17", "chain": "ethereum", "decimals": 18 }, "units": "1000000000000000000000" },
+      "min_out": { "token": { "symbol": "USDC", "address": "0xA0b8", "chain": "ethereum", "decimals": 6 }, "units": "999000000" },
+      "chain": "ethereum"
+    },
+    {
+      "id": "i-005",
+      "timestamp": 1764000240,
+      "trader": "0xTrader",
+      "token_in": { "symbol": "USDC", "address": "0xA0b8", "chain": "ethereum", "decimals": 6 },
+      "token_out": { "symbol": "WETH", "address": "0xC02a", "chain": "ethereum", "decimals": 18 },
+      "amount_in": { "token": { "symbol": "USDC", "address": "0xA0b8", "chain": "ethereum", "decimals": 6 }, "units": "500000000" },
+      "min_out": { "token": { "symbol": "WETH", "address": "0xC02a", "chain": "ethereum", "decimals": 18 }, "units": "200000000000000" },
+      "chain": "ethereum"
+    },
+    {
+      "id": "i-006",
+      "timestamp": 1764000300,
+      "trader": "0xTrader",
+      "token_in": { "symbol": "WETH", "address": "0xC02a", "chain": "ethereum", "decimals": 18 },
+      "token_out": { "symbol": "DAI", "address": "0x6B17", "chain": "ethereum", "decimals": 18 },
+      "amount_in": { "token": { "symbol": "WETH", "address": "0xC02a", "chain": "ethereum", "decimals": 18 }, "units": "100000000000000000" },
+      "min_out": { "token": { "symbol": "DAI", "address": "0x6B17", "chain": "ethereum", "decimals": 18 }, "units": "248000000000000000000" },
+      "chain": "ethereum"
+    },
+    {
+      "id": "i-007",
+      "timestamp": 1764000360,
+      "trader": "0xTrader",
+      "token_in": { "symbol": "DAI", "address": "0x6B17", "chain": "ethereum", "decimals": 18 },
+      "token_out": { "symbol": "WETH", "address": "0xC02a", "chain": "ethereum", "decimals": 18 },
+      "amount_in": { "token": { "symbol": "DAI", "address": "0x6B17", "chain": "ethereum", "decimals": 18 }, "units": "500000000000000000000" },
+      "min_out": { "token": { "symbol": "WETH", "address": "0xC02a", "chain": "ethereum", "decimals": 18 }, "units": "200000000000000" },
+      "chain": "ethereum"
+    },
+    {
+      "id": "i-008",
+      "timestamp": 1764000420,
+      "trader": "0xTrader",
+      "token_in": { "symbol": "USDC", "address": "0xA0b8", "chain": "ethereum", "decimals": 6 },
+      "token_out": { "symbol": "WETH", "address": "0xC02a", "chain": "ethereum", "decimals": 18 },
+      "amount_in": { "token": { "symbol": "USDC", "address": "0xA0b8", "chain": "ethereum", "decimals": 6 }, "units": "2000000000" },
+      "min_out": { "token": { "symbol": "WETH", "address": "0xC02a", "chain": "ethereum", "decimals": 18 }, "units": "800000000000000" },
+      "chain": "ethereum"
+    }
+  ]
+}
