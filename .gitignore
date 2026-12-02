@@ -3,3 +3,6 @@ bin/
 *.out
 report.md
 report.json
+coverage.out
+coverage.html
+.DS_Store
