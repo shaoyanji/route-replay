@@ -64,6 +64,9 @@ services:
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
       STRIPE_METER_EVENT_NAME: ${STRIPE_METER_EVENT_NAME:-}
       GIT_ALLOWED_HOSTS: ${GIT_ALLOWED_HOSTS:-github.com,gitlab.com,codeberg.org,bitbucket.org}
+    # init reaps orphaned strategy processes; zombies would otherwise pile up
+    # under the sandbox uids (PID 1 is the worker) and count against RLIMIT_NPROC.
+    init: true
     # Root inside the container, but only with what per-run uids need.
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETUID, SETGID]

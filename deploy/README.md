@@ -122,7 +122,8 @@ timeout, a capped stdout, a process group kill, an empty working directory
 and a scrubbed environment. In the container image it also runs as a
 dedicated uid per concurrent slot: it cannot write the harness checkout or
 build caches (root-owned), cannot touch other runs, and everything left
-running under that uid is killed before the uid is reused.
+running under that uid is killed before the uid is reused (run the container
+with an init, e.g. `init: true`, so the killed orphans are reaped).
 
 Git sources are fetched only from `GIT_ALLOWED_HOSTS`, over https on port 443,
 and only if the host resolves to public addresses; git is pinned to the
