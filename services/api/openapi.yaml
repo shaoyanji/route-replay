@@ -144,7 +144,7 @@ paths:
       responses:
         "202":
           description: Run queued
-          headers: {Location: {schema: {type: string}, description: /v1/runs/{run_id}}}
+          headers: {Location: {schema: {type: string}, description: "/v1/runs/{run_id}"}}
           content:
             application/json:
               schema:
