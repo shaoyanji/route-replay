@@ -44,7 +44,39 @@ type Limits struct {
 	Wall time.Duration
 	// MaxOutputBytes caps stdout; exceeding it fails the run.
 	MaxOutputBytes int64
+	// Users, when set, runs each strategy as its own unprivileged uid
+	// (requires the worker to run as root). The strategy then cannot write
+	// the harness checkout, the build cache or another run's files, nor
+	// signal or trace concurrent runs. Nil runs as the worker's own user.
+	Users *UserPool
 }
+
+// UserPool hands out dedicated sandbox uids, one per concurrent run.
+type UserPool struct {
+	gid  uint32
+	free chan uint32
+}
+
+// NewUserPool returns a pool of n uids starting at base, all in group gid.
+// n should be at least the number of runs executed concurrently.
+func NewUserPool(base, n, gid uint32) *UserPool {
+	p := &UserPool{gid: gid, free: make(chan uint32, n)}
+	for i := uint32(0); i < n; i++ {
+		p.free <- base + i
+	}
+	return p
+}
+
+func (p *UserPool) acquire(ctx context.Context) (uint32, error) {
+	select {
+	case uid := <-p.free:
+		return uid, nil
+	case <-ctx.Done():
+		return 0, fmt.Errorf("sandbox: wait for a sandbox uid: %w", ctx.Err())
+	}
+}
+
+func (p *UserPool) release(uid uint32) { p.free <- uid }
 
 // DefaultLimits are conservative limits for one replay.
 func DefaultLimits() Limits {
@@ -72,6 +104,10 @@ func IsFailure(err error) bool {
 // EnterArg is the argv[1] that puts the worker binary in sandbox-exec mode.
 const EnterArg = "sandbox-exec"
 
+// ReapArg is the argv[1] that makes the worker binary kill every process of
+// the uid it runs as (see Reap).
+const ReapArg = "sandbox-reap"
+
 // Exec runs argv under lim with stdin as input and returns its stdout.
 // self is the worker binary that implements Enter; empty means os.Executable.
 func Exec(ctx context.Context, self string, lim Limits, argv []string, stdin []byte) ([]byte, error) {
@@ -90,10 +126,28 @@ func Exec(ctx context.Context, self string, lim Limits, argv []string, stdin []b
 	}
 	defer os.RemoveAll(scratch)
 
+	var uid uint32
+	if lim.Users != nil {
+		if uid, err = lim.Users.acquire(ctx); err != nil {
+			return nil, err
+		}
+		defer lim.Users.release(uid)
+		// Anything the strategy left running (even outside its process
+		// group) dies before the uid is reused.
+		defer reap(self, uid, lim.Users.gid)
+		if err := os.Chown(scratch, int(uid), int(lim.Users.gid)); err != nil {
+			return nil, fmt.Errorf("sandbox: chown scratch dir: %w", err)
+		}
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, lim.Wall)
 	defer cancel()
 	cpuSecs := int64((lim.CPU + time.Second - 1) / time.Second)
-	args := append([]string{EnterArg, "--cpu", strconv.FormatInt(cpuSecs, 10), "--mem", strconv.FormatUint(lim.MemoryBytes, 10), "--"}, argv...)
+	args := []string{EnterArg, "--cpu", strconv.FormatInt(cpuSecs, 10), "--mem", strconv.FormatUint(lim.MemoryBytes, 10)}
+	if lim.Users != nil {
+		args = append(args, "--nproc", "64")
+	}
+	args = append(append(args, "--"), argv...)
 	cmd := exec.CommandContext(ctx, self, args...)
 	cmd.Dir = scratch
 	// GOMEMLIMIT makes a Go strategy GC hard before it hits RLIMIT_AS.
@@ -104,6 +158,11 @@ func Exec(ctx context.Context, self string, lim Limits, argv []string, stdin []b
 	stderr := &capped{max: 8 << 10}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	setProcessGroup(cmd)
+	if lim.Users != nil {
+		if err := runAs(cmd, uid, lim.Users.gid); err != nil {
+			return nil, err
+		}
+	}
 	cmd.WaitDelay = 2 * time.Second
 
 	start := time.Now()

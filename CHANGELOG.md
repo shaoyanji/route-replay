@@ -22,7 +22,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Contract in `services/api/openapi.yaml`.
 - `services/worker`: N-wide, idempotent queue worker that builds submitted
   strategies offline, runs them in a resource-limited subprocess, and scores
-  them with `internal/score`; `--dry-run` and `--once` modes.
+  them with `internal/score`; `--dry-run` and `--once` modes. Strategies run
+  as a dedicated uid per slot (no write access to the harness or build
+  cache), stdout is capped, and git sources are limited to allowed hosts
+  that resolve to public addresses.
 - Billing: free/team/enterprise plans, Stripe subscription sync and usage
   metering that no-op when Stripe is not configured.
 - `deploy/` and `docker-compose.yml`: multi-stage images and a seeded local

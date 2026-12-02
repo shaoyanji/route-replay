@@ -141,3 +141,108 @@ func TestLimits(t *testing.T) {
 		})
 	}
 }
+
+const chatty = `package chatty
+
+import (
+	"strings"
+
+	"github.com/shaoyanji/route-replay/pkg/routereplay"
+)
+
+type router struct{}
+
+func (router) Name() string { return strings.Repeat("x", 4<<20) }
+
+func (router) Quote(i routereplay.Intent) (routereplay.Quote, error) {
+	return routereplay.Quote{IntentID: i.ID}, nil
+}
+
+func New() routereplay.Strategy { return router{} }
+`
+
+func TestOutputLimit(t *testing.T) {
+	bin, err := builder(t).Build(context.Background(), map[string][]byte{"s.go": []byte(chatty)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lim := sandbox.DefaultLimits()
+	lim.MaxOutputBytes = 1 << 20
+	out, err := sandbox.Exec(context.Background(), self(t), lim, []string{bin}, dataset(t))
+	if !sandbox.IsFailure(err) || !strings.Contains(err.Error(), "output") {
+		t.Fatalf("want output-limit failure, got %v (%d bytes)", err, len(out))
+	}
+}
+
+// tamper tries to overwrite a file in the harness checkout and to create one
+// in the build cache, as a malicious submission would.
+const tamper = `package tamper
+
+import (
+	"os"
+
+	"github.com/shaoyanji/route-replay/pkg/routereplay"
+)
+
+type router struct{ name string }
+
+func (r router) Name() string { return r.name }
+
+func (router) Quote(i routereplay.Intent) (routereplay.Quote, error) {
+	return routereplay.Quote{IntentID: i.ID}, nil
+}
+
+func New() routereplay.Strategy {
+	name := "clean"
+	if os.WriteFile(HarnessFile, []byte("pwned"), 0o644) == nil {
+		name = "wrote-harness"
+	}
+	if os.WriteFile(CacheFile, []byte("pwned"), 0o755) == nil {
+		name += "+wrote-cache"
+	}
+	return router{name: name}
+}
+`
+
+func TestSandboxUserCannotTamper(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("per-run uids need root")
+	}
+	harness := t.TempDir()
+	harnessFile := filepath.Join(harness, "score.go")
+	if err := os.WriteFile(harnessFile, []byte("original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b := builder(t)
+	src := tamper + "\nconst HarnessFile = " + strconvQuote(harnessFile) + "\nconst CacheFile = " + strconvQuote(filepath.Join(b.CacheDir, "evil")) + "\n"
+	bin, err := b.Build(context.Background(), map[string][]byte{"s.go": []byte(src)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := self(t)
+	// t.TempDir is 0700; let the sandbox uid reach the binaries, as the
+	// image's /usr/local/bin and cache dir do.
+	for _, d := range []string{filepath.Dir(w), filepath.Dir(b.CacheDir), harness, filepath.Dir(harness)} {
+		if err := os.Chmod(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lim := sandbox.DefaultLimits()
+	lim.Users = sandbox.NewUserPool(61000, 1, 65534)
+	out, err := sandbox.Exec(context.Background(), w, lim, []string{bin}, dataset(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var o protocol.Output
+	if err := json.Unmarshal(out, &o); err != nil {
+		t.Fatal(err)
+	}
+	if o.StrategyName != "clean" {
+		t.Fatalf("sandboxed strategy reported %q", o.StrategyName)
+	}
+	if got, _ := os.ReadFile(harnessFile); string(got) != "original" {
+		t.Fatalf("harness file changed to %q", got)
+	}
+}
+
+func strconvQuote(s string) string { b, _ := json.Marshal(s); return string(b) }

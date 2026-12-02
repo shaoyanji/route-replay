@@ -51,6 +51,8 @@ type Executor struct {
 	Limits sandbox.Limits
 	// Builder compiles upload and git sources.
 	Builder sandbox.Builder
+	// Git restricts where git sources may be fetched from.
+	Git sandbox.GitPolicy
 	// GitTimeout bounds fetching a git source.
 	GitTimeout time.Duration
 	// Blob loads uploaded strategy source by hash.
@@ -86,7 +88,7 @@ func (e Executor) Results(ctx context.Context, d *replay.Dataset, raw []byte, re
 		}
 		argv = []string{bin}
 	case sourceref.Git:
-		files, err := sandbox.FetchGit(ctx, ref.Repo, ref.Commit, ref.Dir, e.GitTimeout)
+		files, err := sandbox.FetchGit(ctx, e.Git, ref.Repo, ref.Commit, ref.Dir, e.GitTimeout)
 		if err != nil {
 			return nil, err
 		}

@@ -48,7 +48,8 @@ Git sources are `{"kind":"git","repo":"https://…","commit":"<40-hex sha>","dir
 | Variable | Default | Meaning |
 |---|---|---|
 | `API_PORT` | `8080` | Host port for the API |
-| `POSTGRES_PORT` | `5432` | Host port for Postgres |
+| `API_BIND` | `127.0.0.1` | Host interface for the API. The demo key is public, so change `DEMO_API_KEY` before binding `0.0.0.0` |
+| `POSTGRES_PORT` | `5432` | Host port for Postgres (always bound to 127.0.0.1) |
 | `WORKER_REPLICAS` | `2` | Worker containers (each runs `--concurrency 2`) |
 | `DEMO_API_KEY` | demo key above | Key the seed step installs for the demo org |
 | `GO_IMAGE` | `golang:1.23-alpine` | Go base image, e.g. `mirror.gcr.io/library/golang:1.23-alpine` when Docker Hub rate-limits |
@@ -93,6 +94,8 @@ DATABASE_URL=… go test -tags integration ./db/... ./services/...   # real Post
 | `SEED_DATASET` | api seed | Dataset file to publish (default `testdata/intents.json`) |
 | `HARNESS_SRC` | worker | Checkout of this module that submitted strategies are compiled against |
 | `BUILD_CACHE_DIR` | worker | Built-strategy cache, keyed by source hash |
+| `SANDBOX_UID_BASE`, `SANDBOX_GID` | worker | When the worker is root: strategies run as uids `base … base+concurrency-1` (default 61000, gid 65534). 0 disables |
+| `GIT_ALLOWED_HOSTS` | worker | Hosts git sources may be fetched from (default github.com, gitlab.com, codeberg.org, bitbucket.org; `*` = any host with only public addresses) |
 | `STRIPE_WEBHOOK_SECRET` | api | Enables `POST /v1/webhooks/stripe` (otherwise 503) |
 | `STRIPE_PRICE_TEAM`, `STRIPE_PRICE_ENTERPRISE` | api | Stripe price ids that map to plans |
 | `STRIPE_SECRET_KEY`, `STRIPE_METER_EVENT_NAME` | worker | Enables reporting run usage to a Stripe billing meter |
@@ -114,10 +117,19 @@ time) and the worker reports each finished run to the meter.
 ## Sandbox limits
 
 The worker runs each strategy as a separate process with `RLIMIT_CPU`,
-`RLIMIT_AS`, `RLIMIT_NOFILE`, `RLIMIT_FSIZE`, a wall-clock timeout, a process
-group kill, an empty working directory and a scrubbed environment. That
-bounds runaway code but is **not** isolation: the process shares the
-worker's network and filesystem view. Before accepting untrusted public
+`RLIMIT_AS`, `RLIMIT_NOFILE`, `RLIMIT_FSIZE`, `RLIMIT_NPROC`, a wall-clock
+timeout, a capped stdout, a process group kill, an empty working directory
+and a scrubbed environment. In the container image it also runs as a
+dedicated uid per concurrent slot: it cannot write the harness checkout or
+build caches (root-owned), cannot touch other runs, and everything left
+running under that uid is killed before the uid is reused.
+
+Git sources are fetched only from `GIT_ALLOWED_HOSTS`, over https on port 443,
+and only if the host resolves to public addresses; git is pinned to the
+checked address and does not follow redirects.
+
+That bounds runaway and nosy code but is **not** full isolation: the process
+still shares the worker's network and can read world-readable files. Before accepting untrusted public
 submissions, run strategies under gVisor, nsjail or Firecracker (the
 `sandbox.Exec` seam is where that goes) and drop network access.
 

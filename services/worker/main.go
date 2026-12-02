@@ -24,6 +24,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -45,6 +46,12 @@ func main() {
 			err := sandbox.Enter(os.Args[2:])
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(126)
+		case sandbox.ReapArg:
+			if err := sandbox.Reap(); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			os.Exit(0)
 		case runner.BuiltinArg:
 			os.Exit(serveBuiltin(os.Args[2:]))
 		}
@@ -97,16 +104,29 @@ func run(args []string) error {
 	wall := fs.Duration("timeout", 60*time.Second, "sandbox wall-clock limit")
 	harnessSrc := fs.String("harness-src", envOr("HARNESS_SRC", "."), "harness module checkout used to build submitted strategies")
 	cacheDir := fs.String("cache-dir", envOr("BUILD_CACHE_DIR", filepath.Join(os.TempDir(), "rr-strategy-cache")), "built strategy cache")
+	uidBase := fs.Uint("sandbox-uid-base", uint(envUint("SANDBOX_UID_BASE", defaultUIDBase())), "first of --concurrency dedicated uids strategies run as (needs root; 0 disables)")
+	sandboxGID := fs.Uint("sandbox-gid", uint(envUint("SANDBOX_GID", 65534)), "group strategies run as")
+	gitHosts := fs.String("git-hosts", envOr("GIT_ALLOWED_HOSTS", strings.Join(sandbox.DefaultGitHosts, ",")), "comma-separated hosts git sources may be fetched from (* for any public host)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: logLevel()}))
+	var users *sandbox.UserPool
+	switch {
+	case *uidBase > 0:
+		users = sandbox.NewUserPool(uint32(*uidBase), uint32(max(*concurrency, 1)), uint32(*sandboxGID))
+	case os.Geteuid() == 0:
+		log.Warn("running as root without --sandbox-uid-base: strategies will run as root")
+	default:
+		log.Info("strategies run as the worker's own user; run as root with --sandbox-uid-base to isolate them")
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
 	exec := runner.Executor{
-		Limits:     sandbox.Limits{CPU: *cpu, MemoryBytes: *memMB << 20, Wall: *wall, MaxOutputBytes: protocol.MaxOutputBytes},
+		Limits:     sandbox.Limits{CPU: *cpu, MemoryBytes: *memMB << 20, Wall: *wall, MaxOutputBytes: protocol.MaxOutputBytes, Users: users},
+		Git:        sandbox.GitPolicy{AllowedHosts: splitList(*gitHosts)},
 		Builder:    sandbox.Builder{HarnessSrc: *harnessSrc, CacheDir: *cacheDir, Version: runner.HarnessVersion()},
 		GitTimeout: 2 * time.Minute,
 	}
@@ -218,4 +238,29 @@ func logLevel() slog.Level {
 		return slog.LevelInfo
 	}
 	return l
+}
+
+// defaultUIDBase isolates strategies by default when the worker is root.
+func defaultUIDBase() uint64 {
+	if os.Geteuid() == 0 {
+		return 61000
+	}
+	return 0
+}
+
+func envUint(k string, def uint64) uint64 {
+	if v, err := strconv.ParseUint(os.Getenv(k), 10, 32); err == nil {
+		return v
+	}
+	return def
+}
+
+func splitList(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }

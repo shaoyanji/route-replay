@@ -79,7 +79,12 @@ func (b Builder) Build(ctx context.Context, files map[string][]byte) (string, er
 	if _, err := os.Stat(bin); err == nil {
 		return bin, nil
 	}
-	if err := os.MkdirAll(b.CacheDir, 0o755); err != nil {
+	// 0711: sandbox uids may execute a binary by its (unguessable) hash
+	// name but cannot list the cache or write to it.
+	if err := os.MkdirAll(b.CacheDir, 0o711); err != nil {
+		return "", fmt.Errorf("sandbox: cache dir: %w", err)
+	}
+	if err := os.Chmod(b.CacheDir, 0o711); err != nil {
 		return "", fmt.Errorf("sandbox: cache dir: %w", err)
 	}
 
@@ -154,7 +159,11 @@ const (
 // FetchGit checks out commit of repo (an https URL) and returns the Go files
 // of dir. Network and git errors are returned plain (retryable); a missing
 // commit or package is a *Failure.
-func FetchGit(ctx context.Context, repo, commit, dir string, timeout time.Duration) (map[string][]byte, error) {
+func FetchGit(ctx context.Context, policy GitPolicy, repo, commit, dir string, timeout time.Duration) (map[string][]byte, error) {
+	pin, err := policy.check(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
 	work, err := os.MkdirTemp("", "rr-git-*")
 	if err != nil {
 		return nil, fmt.Errorf("sandbox: git dir: %w", err)
@@ -174,7 +183,12 @@ func FetchGit(ctx context.Context, repo, commit, dir string, timeout time.Durati
 	if out, err := git("init", "-q"); err != nil {
 		return nil, fmt.Errorf("sandbox: git init: %w: %s", err, out)
 	}
-	if _, err := git("fetch", "-q", "--depth", "1", repo, commit); err != nil {
+	// Pin the address check approved (no DNS rebinding), never follow
+	// redirects, and allow no transport but https.
+	fetch := []string{"-c", "http.curloptResolve=" + pin, "-c", "http.followRedirects=false",
+		"-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
+		"fetch", "-q", "--depth", "1", repo, commit}
+	if _, err := git(fetch...); err != nil {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("sandbox: git fetch timed out: %w", ctx.Err())
 		}
