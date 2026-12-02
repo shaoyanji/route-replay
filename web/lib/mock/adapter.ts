@@ -5,6 +5,7 @@
 import type { ApiAdapter, Run, RunStatus, Scorecard, SubmissionRequest } from "../api";
 import { ApiError } from "../errors";
 import { composite } from "../score";
+import { determinismHazards } from "../validate";
 import { DATASETS, hash, LEADERBOARDS, MOCK_ME } from "./fixtures";
 
 export const MOCK_SESSION_KEY = "rr.mock.signed-in";
@@ -48,7 +49,7 @@ function parseRunId(id: string): RunToken | null {
 }
 
 function outcomeFor(req: SubmissionRequest): Outcome {
-  if (req.source.kind === "inline" && /\btime\.Now\(|\brand\./.test(req.source.go_source)) return "nondeterministic";
+  if (req.source.kind === "inline" && determinismHazards(req.source.go_source).length > 0) return "nondeterministic";
   if (/slippage|below-min/i.test(req.name)) return "violates";
   return "ok";
 }
@@ -86,7 +87,7 @@ export const mockAdapter: ApiAdapter = {
   },
 
   async getLeaderboard(id) {
-    const lb = LEADERBOARDS[id];
+    const lb = Object.hasOwn(LEADERBOARDS, id) ? LEADERBOARDS[id] : undefined;
     if (!lb) throw new ApiError(`dataset ${id} not found`, 404);
     return delay(lb);
   },

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { StatusBadge } from "@/components/status-badge";
 import { Button, ButtonLink, Card, EmptyState, Notice, PageHeader, Skeleton, cx } from "@/components/ui";
-import { api, isMock, type Me, type Run } from "@/lib/api";
+import { api, isMock, isTerminal, type Me, type Run } from "@/lib/api";
 import { fmtDate, fmtDateTime, fmtInt, fmtScore } from "@/lib/format";
 import { tierForRunsLimit } from "@/lib/pricing";
 import { useSession } from "@/lib/session";
@@ -135,6 +135,8 @@ function SignedIn({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   );
 }
 
+const RUN_POLL_MS = 2000;
+
 type RunCell = { state: "loading" } | { state: "ok"; run: Run } | { state: "error"; message: string };
 
 function RecentRuns({ submissions }: { submissions: StoredSubmission[] | null }) {
@@ -145,14 +147,27 @@ function RecentRuns({ submissions }: { submissions: StoredSubmission[] | null })
   useEffect(() => {
     if (!key) return;
     let cancelled = false;
-    for (const id of key.split(",")) {
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    const poll = (id: string) => {
       api.getRun(id).then(
-        (run) => !cancelled && setRuns((r) => ({ ...r, [id]: { state: "ok", run } })),
+        (run) => {
+          if (cancelled) return;
+          setRuns((r) => ({ ...r, [id]: { state: "ok", run } }));
+          if (!isTerminal(run.status)) {
+            const t = setTimeout(() => {
+              timers.delete(t);
+              poll(id);
+            }, RUN_POLL_MS);
+            timers.add(t);
+          }
+        },
         (e: unknown) => !cancelled && setRuns((r) => ({ ...r, [id]: { state: "error", message: e instanceof Error ? e.message : String(e) } })),
       );
-    }
+    };
+    key.split(",").forEach(poll);
     return () => {
       cancelled = true;
+      timers.forEach(clearTimeout);
     };
   }, [key]);
 

@@ -3,6 +3,16 @@ import type { SubmissionRequest } from "./api";
 export const REFERENCE_STRATEGIES = ["naive", "greedy", "split", "flaky", "slippage"];
 export const MAX_SOURCE_BYTES = 256 * 1024;
 
+/** Patterns that make Quote depend on something other than the intent. Shared by the form warning and the mock run outcome. */
+export function determinismHazards(src: string): string[] {
+  const out: string[] = [];
+  if (/"time"/.test(src) || /\btime\.Now\(/.test(src))
+    out.push("This file uses the time package. Quote must not depend on the wall clock, or the determinism check will fail the run.");
+  if (/"(math\/rand(\/v2)?|crypto\/rand)"/.test(src) || /\brand\./.test(src))
+    out.push("This file uses a random source. Quote must return the same output for the same intent every time.");
+  return out;
+}
+
 export interface SubmitForm {
   name: string;
   dataset_id: string;
@@ -43,10 +53,7 @@ export function validate(f: SubmitForm): { errors: FieldErrors; warnings: string
     else if (!/^\s*package\s+\w+/m.test(src)) errors.go_source = "Missing a package clause (e.g. `package myrouter`).";
     else if (!/func\s*\([^)]*\)\s*Name\(\)\s*string/.test(src)) errors.go_source = "No `Name() string` method found. A strategy needs Name and Quote.";
     else if (!/func\s*\([^)]*\)\s*Quote\(/.test(src)) errors.go_source = "No `Quote(...)` method found. A strategy needs Name and Quote.";
-    else {
-      if (/"time"/.test(src) || /time\.Now\(/.test(src)) warnings.push("This file uses the time package. Quote must not depend on the wall clock, or the determinism check will fail the run.");
-      if (/"math\/rand(\/v2)?"|"crypto\/rand"/.test(src)) warnings.push("This file imports a random source. Quote must return the same output for the same intent every time.");
-    }
+    else warnings.push(...determinismHazards(src));
   }
 
   if (Object.keys(errors).length > 0) return { errors, warnings };
