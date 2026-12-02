@@ -1,0 +1,400 @@
+openapi: 3.1.0
+info:
+  title: route-replay API
+  version: 1.0.0
+  description: |
+    Multi-tenant API for the route-replay harness. Every /v1 route except the
+    Stripe webhook needs `Authorization: Bearer rr_<prefix>_<secret>`; keys are
+    scoped to one organization. Errors always use the Error schema and carry
+    the request id (also returned in `X-Request-Id`).
+
+    Scores are computed by the worker with the harness's own internal/score
+    package; the API never computes or adjusts a score. Any MinOut violation
+    hard-zeroes the score.
+servers:
+  - url: http://localhost:8080
+security:
+  - bearer: []
+paths:
+  /healthz:
+    get:
+      summary: Liveness
+      security: []
+      responses:
+        "200": {description: Process is up, content: {application/json: {schema: {$ref: "#/components/schemas/Status"}}}}
+  /readyz:
+    get:
+      summary: Readiness (database reachable)
+      security: []
+      responses:
+        "200": {description: Ready, content: {application/json: {schema: {$ref: "#/components/schemas/Status"}}}}
+        "503": {description: Not ready, content: {application/json: {schema: {$ref: "#/components/schemas/Status"}}}}
+  /v1/datasets:
+    get:
+      summary: Datasets visible to the caller's org (its own plus public ones)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [datasets]
+                properties:
+                  datasets: {type: array, items: {$ref: "#/components/schemas/Dataset"}}
+        default: {$ref: "#/components/responses/Error"}
+    post:
+      summary: Upload a dataset
+      description: |
+        Body is a dataset document (schema/dataset.schema.json), validated with
+        the harness loader. The SHA-256 is computed over a canonical encoding
+        (intents sorted by timestamp then id), so re-uploading the same intents
+        in another order or formatting is a duplicate. Size is capped by plan.
+      parameters:
+        - {name: public, in: query, schema: {type: boolean, default: false}, description: Publish the dataset and its leaderboard to every org}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, description: "See schema/dataset.schema.json"}}}
+      responses:
+        "201":
+          description: Created
+          content: {application/json: {schema: {type: object, required: [dataset], properties: {dataset: {$ref: "#/components/schemas/DatasetDetail"}}}}}
+        "409": {description: Same content already uploaded (`duplicate_dataset`; `existing_id` set when visible to the caller), content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "413": {description: Over the plan's dataset-size limit (`dataset_too_large`), content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "422": {description: Fails harness validation (`invalid_dataset`), content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/datasets/{id}:
+    get:
+      summary: One dataset
+      parameters: [{$ref: "#/components/parameters/ID"}]
+      responses:
+        "200":
+          description: OK
+          content: {application/json: {schema: {type: object, required: [dataset], properties: {dataset: {$ref: "#/components/schemas/DatasetDetail"}}}}}
+        "404": {$ref: "#/components/responses/Error"}
+  /v1/leaderboards/{dataset_id}:
+    get:
+      summary: Ranked latest scorecard per strategy on a dataset
+      description: |
+        One entry per strategy (its most recent successful run), ranked by score
+        descending, then strategy name, then strategy id. Includes public
+        strategies and the caller's own private ones.
+      parameters: [{name: dataset_id, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [dataset, formula, ranked]
+                properties:
+                  dataset:
+                    type: object
+                    required: [id, name, intent_count]
+                    properties:
+                      id: {type: string, format: uuid}
+                      name: {type: string}
+                      intent_count: {type: integer}
+                  formula:
+                    type: string
+                    description: The printed composite formula, verbatim from the harness report.
+                    example: "40 × fill rate\n30 × surplus over MinOut, saturating at 100 bps\n15 × p50 latency, saturating at 2000 ms (lower is better)\n10 × mean fee, saturating at 100 bps (lower is better)\n 5 × mean gas, saturating at 500k units (lower is better)\n 0 if any quote falls below the intent's MinOut"
+                  ranked: {type: array, items: {$ref: "#/components/schemas/RankedEntry"}}
+        "404": {$ref: "#/components/responses/Error"}
+  /v1/strategies/{id}:
+    get:
+      summary: A strategy and its scorecard history across runs (newest first)
+      parameters: [{$ref: "#/components/parameters/ID"}]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [strategy, history]
+                properties:
+                  strategy: {$ref: "#/components/schemas/Strategy"}
+                  history:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: "#/components/schemas/Scorecard"
+                        - type: object
+                          required: [run_id, dataset_id, dataset_name, harness_version]
+                          properties:
+                            run_id: {type: string, format: uuid}
+                            dataset_id: {type: string, format: uuid}
+                            dataset_name: {type: string}
+                            harness_version: {type: string}
+        "404": {$ref: "#/components/responses/Error"}
+  /v1/submissions:
+    post:
+      summary: Register a strategy (or reuse one) and enqueue a run
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/SubmissionRequest"}
+            examples:
+              builtin: {value: {dataset_id: "3f0c…", strategy: {name: my-split, source: {kind: builtin, name: split}}}}
+              git: {value: {dataset_id: "3f0c…", strategy: {name: my-router, is_public: true, source: {kind: git, repo: "https://github.com/acme/router", commit: "0123456789abcdef0123456789abcdef01234567", dir: strategy}}}}
+              rerun: {value: {dataset_id: "3f0c…", strategy_id: "9a1d…"}}
+      responses:
+        "202":
+          description: Run queued
+          headers: {Location: {schema: {type: string}, description: /v1/runs/{run_id}}}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, status, run_id]
+                properties:
+                  id: {type: string, format: uuid, description: Submission id}
+                  status: {$ref: "#/components/schemas/RunStatus"}
+                  run_id: {type: string, format: uuid}
+        "400": {description: "`invalid_request` or `invalid_source`", content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "402": {description: Run quota for the billing period used up (`quota_exceeded`), content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: Dataset or strategy not visible, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "409": {description: Strategy name already registered with another source (`strategy_conflict`), content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "415": {description: Body is not application/json, content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/runs/{id}:
+    get:
+      summary: Run status, and the scorecard once it has succeeded
+      parameters: [{$ref: "#/components/parameters/ID"}]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, status]
+                properties:
+                  id: {type: string, format: uuid}
+                  status: {$ref: "#/components/schemas/RunStatus"}
+                  error: {type: string, description: Present only when status is failed}
+                  scorecard: {$ref: "#/components/schemas/Scorecard"}
+        "404": {$ref: "#/components/responses/Error"}
+  /v1/me:
+    get:
+      summary: Caller's org, user and run quota
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [org, user, quota]
+                properties:
+                  org:
+                    type: object
+                    required: [id, name, plan]
+                    properties:
+                      id: {type: string, format: uuid}
+                      name: {type: string}
+                      plan: {$ref: "#/components/schemas/PlanID"}
+                  user:
+                    type: object
+                    required: [id, email]
+                    properties:
+                      id: {type: string, description: Empty for org-level keys}
+                      email: {type: string}
+                  quota:
+                    type: object
+                    required: [runs_used, runs_limit, period_end]
+                    properties:
+                      runs_used: {type: integer}
+                      runs_limit: {type: integer}
+                      period_end: {type: string, format: date-time}
+  /v1/me/usage:
+    get:
+      summary: Plan limits and usage in the current billing period
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [plan, period, runs_used, runs_limit, runs_remaining, metered]
+                properties:
+                  plan:
+                    type: object
+                    required: [id, name, runs_limit, max_dataset_bytes, rate_limit_rps, rate_limit_burst]
+                    properties:
+                      id: {$ref: "#/components/schemas/PlanID"}
+                      name: {type: string}
+                      runs_limit: {type: integer}
+                      max_dataset_bytes: {type: integer}
+                      rate_limit_rps: {type: integer}
+                      rate_limit_burst: {type: integer}
+                  period:
+                    type: object
+                    required: [start, end]
+                    properties:
+                      start: {type: string, format: date-time}
+                      end: {type: string, format: date-time}
+                  runs_used: {type: integer, description: Runs created this period (what the quota counts)}
+                  runs_limit: {type: integer}
+                  runs_remaining: {type: integer}
+                  metered:
+                    type: array
+                    description: Usage events (finished runs) this period, by kind
+                    items:
+                      type: object
+                      required: [kind, quantity]
+                      properties:
+                        kind: {type: string}
+                        quantity: {type: integer}
+  /v1/webhooks/stripe:
+    post:
+      summary: Stripe subscription lifecycle webhook
+      description: |
+        Verified with the `Stripe-Signature` header and STRIPE_WEBHOOK_SECRET.
+        Handles customer.subscription.created/updated/deleted/paused/resumed;
+        other events are acknowledged and ignored. Idempotent by event id and
+        ordered by event creation time. Answers 503 when Stripe is not
+        configured.
+      security: []
+      parameters: [{name: Stripe-Signature, in: header, required: true, schema: {type: string}}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object}}}}
+      responses:
+        "200":
+          description: Received
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [received, applied]
+                properties:
+                  received: {type: boolean}
+                  applied: {type: boolean}
+        "400": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+components:
+  securitySchemes:
+    bearer: {type: http, scheme: bearer, description: "API key: rr_<8 char prefix>_<32 char secret>"}
+  parameters:
+    ID: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+  responses:
+    Error:
+      description: Error
+      content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+  schemas:
+    Status:
+      type: object
+      required: [status]
+      properties: {status: {type: string}}
+    PlanID: {type: string, enum: [free, team, enterprise]}
+    RunStatus: {type: string, enum: [queued, running, succeeded, failed]}
+    Dataset:
+      type: object
+      required: [id, name, chain, intent_count, window_from, window_to, sha256, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        chain: {type: string}
+        intent_count: {type: integer}
+        window_from: {type: [string, "null"], format: date-time}
+        window_to: {type: [string, "null"], format: date-time}
+        sha256: {type: string, pattern: "^[0-9a-f]{64}$"}
+        created_at: {type: string, format: date-time}
+    DatasetDetail:
+      allOf:
+        - $ref: "#/components/schemas/Dataset"
+        - type: object
+          required: [description, size_bytes, is_public, owned]
+          properties:
+            description: {type: string}
+            size_bytes: {type: integer}
+            is_public: {type: boolean}
+            owned: {type: boolean, description: Whether the caller's org uploaded it}
+    RankedEntry:
+      type: object
+      required: [rank, strategy, score, fill_rate, surplus_bps, latency_p50, mean_fee_bps, mean_gas_units, min_out_violations, shortfall_bps, run_id, scored_at]
+      properties:
+        rank: {type: integer, minimum: 1}
+        strategy: {type: string}
+        score: {type: number, minimum: 0, maximum: 100}
+        fill_rate: {type: number, minimum: 0, maximum: 1}
+        surplus_bps: {type: number}
+        latency_p50: {type: integer, description: Milliseconds}
+        mean_fee_bps: {type: number}
+        mean_gas_units: {type: number}
+        min_out_violations: {type: integer, description: Any value above 0 means score is 0}
+        shortfall_bps: {type: number}
+        run_id: {type: string, format: uuid}
+        scored_at: {type: string, format: date-time}
+    Scorecard:
+      type: object
+      required: [strategy, score, fill_rate, surplus_bps, shortfall_bps, latency_p50, latency_p95, mean_fee_bps, mean_gas_units, min_out_violations, intents, filled, errored, scored_at]
+      properties:
+        strategy: {type: string}
+        score: {type: number, minimum: 0, maximum: 100}
+        fill_rate: {type: number}
+        surplus_bps: {type: number}
+        shortfall_bps: {type: number}
+        latency_p50: {type: integer}
+        latency_p95: {type: integer}
+        mean_fee_bps: {type: number}
+        mean_gas_units: {type: number}
+        min_out_violations: {type: integer}
+        intents: {type: integer}
+        filled: {type: integer}
+        errored: {type: integer}
+        scored_at: {type: string, format: date-time}
+    Strategy:
+      type: object
+      required: [id, name, source_ref, is_public, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        source_ref: {type: string, description: "builtin:<name> | git+https://host/path@<sha>[#dir] | upload:sha256:<hex>"}
+        is_public: {type: boolean}
+        created_at: {type: string, format: date-time}
+    SubmissionRequest:
+      type: object
+      required: [dataset_id]
+      description: Set exactly one of strategy_id (re-run an existing strategy) and strategy (register one).
+      properties:
+        dataset_id: {type: string, format: uuid}
+        strategy_id: {type: string, format: uuid}
+        strategy:
+          type: object
+          required: [name, source]
+          properties:
+            name: {type: string, pattern: "^[A-Za-z0-9._-]{1,64}$"}
+            is_public: {type: boolean, default: false}
+            source:
+              oneOf:
+                - type: object
+                  required: [kind, name]
+                  properties: {kind: {const: builtin}, name: {type: string, enum: [naive, greedy, split, flaky, slippage]}}
+                - type: object
+                  required: [kind, repo, commit]
+                  properties:
+                    kind: {const: git}
+                    repo: {type: string, description: https URL, no credentials}
+                    commit: {type: string, pattern: "^[0-9a-f]{40}$"}
+                    dir: {type: string, description: Package directory inside the repo}
+                - type: object
+                  required: [kind, content]
+                  properties:
+                    kind: {const: upload}
+                    content: {type: string, contentEncoding: base64, description: "One Go file, non-main package, declaring func New() routereplay.Strategy; max 256 KiB"}
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, request_id]
+          properties:
+            code: {type: string, enum: [unauthorized, rate_limited, not_found, invalid_request, invalid_source, invalid_dataset, dataset_too_large, payload_too_large, duplicate_dataset, strategy_conflict, quota_exceeded, unsupported_media_type, invalid_signature, invalid_event, stripe_disabled, internal]}
+            message: {type: string}
+            request_id: {type: string}
+            existing_id: {type: string, description: On duplicate_dataset, when the existing dataset is visible to the caller}
