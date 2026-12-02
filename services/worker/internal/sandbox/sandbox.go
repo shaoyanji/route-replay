@@ -68,16 +68,36 @@ func NewUserPool(base, n, gid uint32) *UserPool {
 	return p
 }
 
-func (p *UserPool) acquire(ctx context.Context) (uint32, error) {
+// acquire waits at most wait for a free uid. A timeout is a platform error,
+// so the run goes back to the queue instead of holding its lease.
+func (p *UserPool) acquire(ctx context.Context, wait time.Duration) (uint32, error) {
+	t := time.NewTimer(wait)
+	defer t.Stop()
 	select {
 	case uid := <-p.free:
 		return uid, nil
+	case <-t.C:
+		return 0, fmt.Errorf("sandbox: no sandbox uid free after %s", wait)
 	case <-ctx.Done():
 		return 0, fmt.Errorf("sandbox: wait for a sandbox uid: %w", ctx.Err())
 	}
 }
 
-func (p *UserPool) release(uid uint32) { p.free <- uid }
+// recycle kills everything left running under uid and returns it to the
+// pool. If that fails the uid stays out of the pool, and is retried in the
+// background until it is clean.
+func (p *UserPool) recycle(self string, uid uint32) {
+	if reapUID(self, uid, p.gid) == nil {
+		p.free <- uid
+		return
+	}
+	go func() {
+		for reapUID(self, uid, p.gid) != nil {
+			time.Sleep(time.Second)
+		}
+		p.free <- uid
+	}()
+}
 
 // CheckRunnableByOthers reports whether the worker binary can be executed by
 // a sandbox uid: the binary and every directory above it must be
@@ -127,6 +147,10 @@ func IsFailure(err error) bool {
 // EnterArg is the argv[1] that puts the worker binary in sandbox-exec mode.
 const EnterArg = "sandbox-exec"
 
+// ReapArg is the argv[1] that makes the worker binary kill every process of
+// the uid it runs as (see Reap).
+const ReapArg = "sandbox-reap"
+
 // Exec runs argv under lim with stdin as input and returns its stdout.
 // self is the worker binary that implements Enter; empty means os.Executable.
 func Exec(ctx context.Context, self string, lim Limits, argv []string, stdin []byte) ([]byte, error) {
@@ -147,17 +171,12 @@ func Exec(ctx context.Context, self string, lim Limits, argv []string, stdin []b
 
 	var uid uint32
 	if lim.Users != nil {
-		if uid, err = lim.Users.acquire(ctx); err != nil {
+		if uid, err = lim.Users.acquire(ctx, lim.Wall); err != nil {
 			return nil, err
 		}
 		// Anything the strategy left running (even outside its process
-		// group) dies before the uid is reused. A uid that cannot be
-		// cleaned is never handed out again.
-		defer func() {
-			if reapUID(uid) == nil {
-				lim.Users.release(uid)
-			}
-		}()
+		// group) dies before the uid is reused.
+		defer lim.Users.recycle(self, uid)
 		if err := os.Chown(scratch, int(uid), int(lim.Users.gid)); err != nil {
 			return nil, fmt.Errorf("sandbox: chown scratch dir: %w", err)
 		}

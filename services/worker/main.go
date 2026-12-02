@@ -46,6 +46,12 @@ func main() {
 			err := sandbox.Enter(os.Args[2:])
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(126)
+		case sandbox.ReapArg:
+			if err := sandbox.Reap(); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			os.Exit(0)
 		case runner.BuiltinArg:
 			os.Exit(serveBuiltin(os.Args[2:]))
 		}

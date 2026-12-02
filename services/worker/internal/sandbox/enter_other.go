@@ -16,4 +16,9 @@ func runAs(*exec.Cmd, uint32, uint32) error {
 	return errors.New("sandbox: per-run uids are only supported on linux")
 }
 
-func reapUID(uint32) error { return errors.New("sandbox: per-run uids are only supported on linux") }
+func reapUID(string, uint32, uint32) error {
+	return errors.New("sandbox: per-run uids are only supported on linux")
+}
+
+// Reap is only implemented on Linux.
+func Reap() error { return errors.New("sandbox-reap: only supported on linux") }
