@@ -273,6 +273,74 @@ func New() routereplay.Strategy {
 }
 `
 
+// stopper leaves a process that keeps SIGSTOPping everything of its uid,
+// including the cleanup helper.
+const stopper = `package stopper
+
+import (
+	"os/exec"
+	"syscall"
+
+	"github.com/shaoyanji/route-replay/pkg/routereplay"
+)
+
+type router struct{}
+
+func (router) Name() string { return "stopper" }
+
+func (router) Quote(i routereplay.Intent) (routereplay.Quote, error) {
+	return routereplay.Quote{IntentID: i.ID}, nil
+}
+
+func New() routereplay.Strategy {
+	cmd := exec.Command("/bin/sh", "-c", "while :; do kill -STOP -1; done")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	_ = cmd.Start()
+	return router{}
+}
+`
+
+func TestSandboxCleanupCannotBeStalled(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("per-run uids need root")
+	}
+	b := builder(t)
+	bin, err := b.Build(context.Background(), map[string][]byte{"s.go": []byte(stopper)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := self(t)
+	for _, d := range []string{filepath.Dir(w), filepath.Dir(b.CacheDir)} {
+		if err := os.Chmod(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lim := sandbox.DefaultLimits()
+	lim.Wall = 5 * time.Second
+	lim.Users = sandbox.NewUserPool(61002, 1, 65534)
+	done := make(chan error, 1)
+	go func() {
+		_, err := sandbox.Exec(context.Background(), w, lim, []string{bin}, dataset(t))
+		done <- err
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Exec did not return: cleanup was stalled by the strategy")
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		out, _ := exec.Command("pgrep", "-u", "61002").Output()
+		if len(out) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("processes left under the sandbox uid: %s", out)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 func TestSandboxReapsLeftoverProcesses(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("per-run uids need root")

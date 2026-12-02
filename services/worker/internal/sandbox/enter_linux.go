@@ -78,25 +78,57 @@ func runAs(cmd *exec.Cmd, uid, gid uint32) error {
 // reapUID SIGKILLs every process of uid. A helper started as uid calls
 // kill(-1, SIGKILL) (Reap): the kernel signals every process of that uid in
 // one pass that excludes concurrent fork, and a process with a pending
-// SIGKILL cannot fork, so nothing escapes. A strategy can only kill the
-// helper first, which shows as a failed helper and is retried. Afterwards it
-// waits until /proc confirms the processes are gone.
+// SIGKILL cannot fork, so nothing escapes. Leftovers share the helper's uid
+// and can kill or SIGSTOP it (even before it execs, which would block
+// exec.Cmd.Start), so a helper that does not finish in time is treated as a
+// failed attempt: the root worker kills everything of uid it can see in /proc
+// and tries again. Success needs a helper run followed by /proc confirming
+// the uid has no processes left.
 func reapUID(self string, uid, gid uint32) error {
-	for attempt := 0; attempt < 20; attempt++ {
-		cmd := exec.Command(self, ReapArg)
-		cmd.Env = []string{}
-		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uid, Gid: gid, Groups: []uint32{}}}
-		if cmd.Run() != nil {
-			continue
-		}
-		for wait := 0; wait < 200; wait++ {
-			if !uidHasProcesses(uid) {
-				return nil
+	for attempt := 0; attempt < 5; attempt++ {
+		if runReaper(self, uid, gid) == nil {
+			for wait := 0; wait < 100; wait++ {
+				if !uidHasProcesses(uid) {
+					return nil
+				}
+				time.Sleep(10 * time.Millisecond)
 			}
-			time.Sleep(10 * time.Millisecond)
 		}
+		killVisible(uid)
 	}
 	return fmt.Errorf("sandbox: uid %d still has processes after reaping", uid)
+}
+
+func runReaper(self string, uid, gid uint32) error {
+	cmd := exec.Command(self, ReapArg)
+	cmd.Env = []string{}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uid, Gid: gid, Groups: []uint32{}}}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Run() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(2 * time.Second):
+		killVisible(uid) // includes the stuck helper, which unblocks Run
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+		return fmt.Errorf("sandbox: reap helper for uid %d timed out", uid)
+	}
+}
+
+// killVisible SIGKILLs every process of uid currently listed in /proc.
+func killVisible(uid uint32) {
+	ents, err := os.ReadDir("/proc")
+	if err != nil {
+		return
+	}
+	for _, e := range ents {
+		if pid, err := strconv.Atoi(e.Name()); err == nil && ownedBy(pid, uid) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}
 }
 
 // Reap sends SIGKILL to every process the caller may signal except itself:
