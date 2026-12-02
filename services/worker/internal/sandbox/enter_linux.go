@@ -120,7 +120,9 @@ func runReaper(self string, uid, gid uint32) error {
 
 // killVisible SIGKILLs every process of uid currently listed in /proc. Each
 // pid is pinned with a pidfd and its owner rechecked before signalling, so a
-// pid recycled to another process after the scan is never hit.
+// pid recycled to another process after the scan is never hit. Where pidfds
+// are unavailable (old kernel, seccomp profile, unsupported arch) it falls
+// back to kill(2) right after the ownership check.
 func killVisible(uid uint32) {
 	ents, err := os.ReadDir("/proc")
 	if err != nil {
@@ -131,22 +133,32 @@ func killVisible(uid uint32) {
 		if err != nil || !ownedBy(pid, uid) {
 			continue
 		}
-		fd, _, errno := syscall.Syscall(sysPidfdOpen, uintptr(pid), 0, 0)
-		if errno != 0 {
-			continue
+		if !killPinned(pid, uid) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
 		}
-		if ownedBy(pid, uid) {
-			_, _, _ = syscall.Syscall6(sysPidfdSendSignal, fd, uintptr(syscall.SIGKILL), 0, 0, 0, 0)
-		}
-		_ = syscall.Close(int(fd))
 	}
 }
 
-// Syscall numbers shared by every Linux architecture (Linux 5.3+).
-const (
-	sysPidfdSendSignal = 424
-	sysPidfdOpen       = 434
-)
+// killPinned signals pid through a pidfd if it is still owned by uid. It
+// reports false only when pidfds cannot be used.
+func killPinned(pid int, uid uint32) bool {
+	if sysPidfdOpen < 0 {
+		return false
+	}
+	fd, _, errno := syscall.Syscall(uintptr(sysPidfdOpen), uintptr(pid), 0, 0)
+	switch {
+	case errno == syscall.ESRCH:
+		return true // already gone
+	case errno != 0:
+		return false
+	}
+	defer syscall.Close(int(fd))
+	if ownedBy(pid, uid) {
+		_, _, errno = syscall.Syscall6(uintptr(sysPidfdSendSignal), fd, uintptr(syscall.SIGKILL), 0, 0, 0, 0)
+		return errno == 0 || errno == syscall.ESRCH
+	}
+	return true
+}
 
 // Reap sends SIGKILL to every process the caller may signal except itself:
 // run as a sandbox uid, that is everything a strategy started.
