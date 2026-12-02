@@ -2,6 +2,7 @@
 //
 //	routereplay run --dataset testdata/intents.json --out report.md
 //	routereplay run --dataset testdata/intents.json --json report.json
+//	routereplay diff --base last-week.json --head now.json
 //	routereplay demo
 package main
 
@@ -10,12 +11,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
+	"github.com/shaoyanji/route-replay/internal/diff"
 	"github.com/shaoyanji/route-replay/internal/replay"
 	"github.com/shaoyanji/route-replay/internal/report"
 	"github.com/shaoyanji/route-replay/internal/router"
 	"github.com/shaoyanji/route-replay/internal/score"
 	"github.com/shaoyanji/route-replay/internal/strategies"
+	"github.com/shaoyanji/route-replay/internal/version"
 )
 
 const usage = `routereplay — score routing strategies on historical flow
@@ -25,8 +29,10 @@ Usage:
 
 Commands:
   run       Replay a dataset through every reference strategy and score them
+  diff      Compare two JSON scorecards and report regressions
   demo      Run the built-in fixture
   validate  Check a dataset file is well formed
+  version   Print build metadata
 
 Run "routereplay <command> -h" for command flags.
 `
@@ -42,10 +48,15 @@ func main() {
 	switch cmd {
 	case "run":
 		err = cmdRun(args)
+	case "diff":
+		err = cmdDiff(args)
 	case "demo":
 		err = cmdDemo(args)
 	case "validate":
 		err = cmdValidate(args)
+	case "version":
+		fmt.Println(version.Detail())
+		return
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 		return
@@ -64,6 +75,7 @@ func cmdRun(args []string) error {
 	datasetPath := fs.String("dataset", "", "path to the intents JSON file (required)")
 	out := fs.String("out", "", "write a markdown report here (default: stdout)")
 	jsonOut := fs.String("json", "", "write a JSON leaderboard here")
+	only := fs.String("strategy", "", "comma-separated strategy names to score (default: all)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -75,7 +87,60 @@ func cmdRun(args []string) error {
 	if err != nil {
 		return err
 	}
-	return emit(scoreAll(d), *out, *jsonOut)
+
+	chosen, err := selectStrategies(*only)
+	if err != nil {
+		return err
+	}
+	return emit(scoreAll(d, chosen), *out, *jsonOut)
+}
+
+func cmdDiff(args []string) error {
+	fs := flag.NewFlagSet("diff", flag.ExitOnError)
+	basePath := fs.String("base", "", "base JSON scorecard (required)")
+	headPath := fs.String("head", "", "head JSON scorecard (required)")
+	out := fs.String("out", "", "write a markdown diff here (default: stdout)")
+	jsonOut := fs.String("json", "", "write a JSON diff here")
+	failOn := fs.Bool("fail-on-regression", false, "exit 1 if anything regressed")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *basePath == "" || *headPath == "" {
+		return fmt.Errorf("-base and -head are both required")
+	}
+
+	base, err := loadLeaderboard(*basePath)
+	if err != nil {
+		return err
+	}
+	head, err := loadLeaderboard(*headPath)
+	if err != nil {
+		return err
+	}
+
+	r := diff.Compare(base, head)
+	md := r.Markdown()
+
+	if *out == "" {
+		fmt.Print(md)
+	} else if err := writeFile(*out, []byte(md)); err != nil {
+		return err
+	}
+
+	if *jsonOut != "" {
+		b, err := report.JSONDiff(r)
+		if err != nil {
+			return err
+		}
+		if err := writeFile(*jsonOut, append(b, '\n')); err != nil {
+			return err
+		}
+	}
+
+	if *failOn && r.HasRegressions() {
+		return fmt.Errorf("%d regression(s) found", len(r.Regressions))
+	}
+	return nil
 }
 
 func cmdDemo(args []string) error {
@@ -90,7 +155,7 @@ func cmdDemo(args []string) error {
 	if err != nil {
 		return err
 	}
-	return emit(scoreAll(d), *out, *jsonOut)
+	return emit(scoreAll(d, strategies.All()), *out, *jsonOut)
 }
 
 func cmdValidate(args []string) error {
@@ -110,29 +175,75 @@ func cmdValidate(args []string) error {
 	return nil
 }
 
-// scoreAll replays every reference strategy and builds the leaderboard.
-func scoreAll(d *replay.Dataset) score.Leaderboard {
-	results := make(map[string][]replay.Result)
-	for _, s := range strategies.All() {
+// selectStrategies filters the reference strategies by name. An empty list
+// means all of them.
+func selectStrategies(csv string) ([]router.Strategy, error) {
+	all := strategies.All()
+	if strings.TrimSpace(csv) == "" {
+		return all, nil
+	}
+
+	want := make(map[string]bool)
+	for _, name := range strings.Split(csv, ",") {
+		if name = strings.TrimSpace(name); name != "" {
+			want[name] = true
+		}
+	}
+
+	var out []router.Strategy
+	for _, s := range all {
+		if want[s.Name()] {
+			out = append(out, s)
+			delete(want, s.Name())
+		}
+	}
+	if len(want) > 0 {
+		missing := make([]string, 0, len(want))
+		for name := range want {
+			missing = append(missing, name)
+		}
+		return nil, fmt.Errorf("unknown strategy %q (available: %s)", missing[0], strategyNames(all))
+	}
+	return out, nil
+}
+
+// strategyNames lists the reference strategies for an error message.
+func strategyNames(all []router.Strategy) string {
+	names := make([]string, len(all))
+	for i, s := range all {
+		names[i] = s.Name()
+	}
+	return strings.Join(names, ", ")
+}
+
+// scoreAll replays every strategy and builds the leaderboard.
+func scoreAll(d *replay.Dataset, ss []router.Strategy) score.Leaderboard {
+	results := make(map[string][]replay.Result, len(ss))
+	for _, s := range ss {
 		results[s.Name()] = replay.Run(d, s)
 	}
 	return score.BuildLeaderboard(d.Name, results)
+}
+
+// loadLeaderboard reads a JSON scorecard written by `run --json`.
+func loadLeaderboard(path string) (score.Leaderboard, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return score.Leaderboard{}, err
+	}
+	lb, err := report.Parse(b)
+	if err != nil {
+		return score.Leaderboard{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return lb, nil
 }
 
 func emit(lb score.Leaderboard, outPath, jsonPath string) error {
 	md := report.Markdown(lb)
 	if outPath == "" {
 		fmt.Print(md)
-	} else {
-		if dir := filepath.Dir(outPath); dir != "" && dir != "." {
-			if err := os.MkdirAll(dir, 0o755); err != nil {
-				return err
-			}
-		}
-		if err := os.WriteFile(outPath, []byte(md), 0o644); err != nil {
-			return err
-		}
-		fmt.Fprintf(os.Stderr, "wrote %s\n", outPath)
+	} else if err := writeFile(outPath, []byte(md)); err != nil {
+		return err
 	}
 
 	if jsonPath != "" {
@@ -140,15 +251,28 @@ func emit(lb score.Leaderboard, outPath, jsonPath string) error {
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(jsonPath, append(b, '\n'), 0o644); err != nil {
+		if err := writeFile(jsonPath, append(b, '\n')); err != nil {
 			return err
 		}
-		fmt.Fprintf(os.Stderr, "wrote %s\n", jsonPath)
 	}
 
 	for _, m := range lb.Ranked {
 		fmt.Fprintln(os.Stderr, m.String())
 	}
+	return nil
+}
+
+// writeFile writes b to path, creating parent directories as needed.
+func writeFile(path string, b []byte) error {
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "wrote %s\n", path)
 	return nil
 }
 

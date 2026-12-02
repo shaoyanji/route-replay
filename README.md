@@ -2,6 +2,11 @@
 
 **Score cross-chain routes on history, not vibes.**
 
+[![ci](https://github.com/shaoyanji/route-replay/actions/workflows/ci.yml/badge.svg)](https://github.com/shaoyanji/route-replay/actions/workflows/ci.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/shaoyanji/route-replay.svg)](https://pkg.go.dev/github.com/shaoyanji/route-replay/pkg/routereplay)
+[![Go 1.23+](https://img.shields.io/badge/go-1.23%2B-00ADD8.svg)](https://go.dev/dl/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 A neutral harness that replays historical swap intents through any routing strategy and scores it on fill rate, realised surplus, latency, fee and gas. Publish the leaderboard, and any team can submit a router to the same measurement.
 
 ```
@@ -55,9 +60,11 @@ Two design choices worth defending:
 
 **A single MinOut violation hard-zeroes the score.** Quoting below the user's minimum means the route reverts on chain. That is a correctness failure, not a quality one, so it cannot be traded off against a good surplus. The report lists violators in their own section so it is impossible to miss.
 
+The full derivation, including why each weight is what it is and what the saturation points are calibrated against, is in [docs/scoring.md](docs/scoring.md).
+
 ## Install
 
-Requires Go 1.21+.
+Requires Go 1.23+.
 
 ```sh
 go install github.com/shaoyanji/route-replay/cmd/routereplay@latest
@@ -76,31 +83,74 @@ cd route-replay && make install
 # score every reference strategy against a dataset
 routereplay run --dataset testdata/intents.json --out report.md --json report.json
 
+# score only the strategies you care about
+routereplay run --dataset testdata/intents.json --strategy naive,split
+
 # check a dataset is well formed before you run it
 routereplay validate --dataset testdata/intents.json
 
+# compare two scorecards and fail on a regression
+routereplay diff --base last-week.json --head now.json --fail-on-regression
+
 # see it work
 routereplay demo
+
+# build metadata
+routereplay version
 ```
+
+`run` writes the markdown report to stdout unless `--out` is given, and always
+prints a one-line scorecard per strategy to stderr so a CI log is readable
+without opening the report.
+
+## Regression mode
+
+A leaderboard answers "who is best right now". A diff answers the question a
+router team actually asks before shipping: **did my change make anything
+worse**.
+
+```sh
+routereplay run --dataset testdata/intents.json --json base.json
+# ... change your router ...
+routereplay run --dataset testdata/intents.json --json head.json
+routereplay diff --base base.json --head head.json --fail-on-regression
+```
+
+```
+# Route replay diff
+
+base: `sample: 8 intents across three pairs` (8 intents)
+head: `sample: 8 intents across three pairs` (8 intents)
+
+**1 regression(s).**
+
+| Strategy | Status | Base | Head | Delta | Rank |
+| --- | --- | --- | --- | --- | --- |
+| split | regressed | 77.13 | 71.40 | -5.73 | 1 |
+```
+
+A change counts as a regression when the composite score drops, when a strategy
+disappears, or when it gains a MinOut violation — even if its other numbers
+improved. `--fail-on-regression` exits 1, which is what a CI gate needs.
 
 ## Submitting a router
 
-Implement the `router.Strategy` interface and add it to the harness:
+Import the stable public API and implement one method:
 
 ```go
 package myrouter
 
-import "github.com/shaoyanji/route-replay/internal/router"
+import "github.com/shaoyanji/route-replay/pkg/routereplay"
 
 type MyRouter struct{}
 
 func (MyRouter) Name() string { return "my-router" }
 
-func (MyRouter) Quote(i router.Intent) (router.Quote, error) {
+func (MyRouter) Quote(i routereplay.Intent) (routereplay.Quote, error) {
     // Your routing logic here. Return the amount you would deliver.
-    return router.Quote{
+    return routereplay.Quote{
         IntentID:  i.ID,
-        AmountOut: router.Amount{Token: i.TokenOut, Units: "..."},
+        AmountOut: routereplay.Amount{Token: i.TokenOut, Units: "..."},
         Venues:    []string{"pool-a", "pool-b"},
         GasUnits:  250_000,
         LatencyMs: 350,
@@ -108,6 +158,21 @@ func (MyRouter) Quote(i router.Intent) (router.Quote, error) {
         Filled:    true,
     }, nil
 }
+```
+
+Then score it:
+
+```go
+d, _ := routereplay.Load("testdata/intents.json")
+results := routereplay.Run(d, MyRouter{})
+m := routereplay.Compute("my-router", results)
+fmt.Println(m.String())
+```
+
+A complete, runnable submission lives in [examples/custom-router](examples/custom-router/main.go):
+
+```sh
+go run ./examples/custom-router
 ```
 
 Two rules, both enforced by how the harness works:
@@ -131,8 +196,8 @@ Two rules, both enforced by how the harness works:
       "trader": "0xTrader",
       "token_in":  { "symbol": "USDC", "address": "0xA0b8", "chain": "ethereum", "decimals": 6 },
       "token_out": { "symbol": "WETH", "address": "0xC02a", "chain": "ethereum", "decimals": 18 },
-      "amount_in": { "token": { "...": "..." }, "units": "1000000000" },
-      "min_out":   { "token": { "...": "..." }, "units": "400000000000000" },
+      "amount_in": { "token": { "symbol": "USDC", "address": "0xA0b8", "chain": "ethereum", "decimals": 6 }, "units": "1000000000" },
+      "min_out":   { "token": { "symbol": "WETH", "address": "0xC02a", "chain": "ethereum", "decimals": 18 }, "units": "400000000000000" },
       "chain": "ethereum"
     }
   ]
@@ -141,66 +206,93 @@ Two rules, both enforced by how the harness works:
 
 Amounts are decimal **strings** in the token's smallest unit, never floats. A 1e18-wei amount does not survive a JSON float round trip, and a harness that loses precision in its inputs cannot be trusted with its outputs.
 
-`validate` rejects a dataset with duplicate intent ids, a self-swap, a non-integer amount, or an `amount_in` token that does not match `token_in`.
+`validate` rejects a dataset with duplicate intent ids, a self-swap, a non-integer amount, or an `amount_in` token that does not match `token_in`. The machine-readable schema is [schema/dataset.schema.json](schema/dataset.schema.json) (JSON Schema 2020-12), so an editor can validate a dataset as you write it.
 
 ## Reference strategies
 
 `internal/strategies` ships five, so the harness has something to score out of the box and a new submission has a baseline to beat:
 
-| Strategy | What it does |
-| --- | --- |
-| `naive` | quotes exactly MinOut, no optimisation. The floor. |
-| `greedy` | adds a fixed surplus, better latency, higher fee. |
-| `split` | routes through two venues plus a bridge, best surplus, most gas. |
-| `flaky` | errors on every Nth intent, so the error path is exercised. |
-| `slippage` | quotes 50 bps below MinOut, so the disqualification path is visible. |
+| Strategy | What it does | Score on the demo |
+| --- | --- | --- |
+| `naive` | quotes exactly MinOut, no optimisation. The floor. | 59.05 |
+| `greedy` | adds a fixed surplus, better latency, higher fee. | 67.75 |
+| `split` | routes through two venues plus a bridge, best surplus, most gas. | 77.13 |
+| `flaky` | errors on every Nth intent, so the error path is exercised. | 48.19 |
+| `slippage` | quotes 50 bps below MinOut, so the disqualification path is visible. | 0.00 |
 
 They are deliberately simple. A reference implementation that was clever would make the harness look like it was built to flatter its author.
+
+## Architecture
+
+```
+cmd/routereplay/     CLI: run, diff, demo, validate, version
+internal/router/     Token, Amount, Intent, Quote, Strategy — the contract
+internal/replay/     dataset loading, validation, deterministic replay driver
+internal/score/      five metrics, composite formula, leaderboard ranking
+internal/diff/       two scorecards in, regressions out
+internal/report/     markdown and JSON rendering, JSON parsing
+internal/strategies/ five reference routers
+internal/version/    build metadata stamped with -ldflags
+pkg/routereplay/     stable public API (re-exports the above)
+schema/              JSON Schema for the dataset format
+examples/            a runnable third-party submission
+```
+
+The dependency direction is one-way: `cmd` → `internal` → `router`. `score`
+depends on `replay` only for the `Result` type, and `report` depends on `score`
+only for `Leaderboard`. Nothing in `internal/` imports `cmd`. That is what makes
+the scoring engine usable as a library.
 
 ## Library use
 
 ```go
 import (
-    "github.com/shaoyanji/route-replay/internal/replay"
-    "github.com/shaoyanji/route-replay/internal/score"
+    "github.com/shaoyanji/route-replay/pkg/routereplay"
 )
 
-d, _ := replay.Load("testdata/intents.json")
-results := replay.Run(d, MyRouter{})
-m := score.Compute("my-router", results)
+d, _ := routereplay.Load("testdata/intents.json")
+results := routereplay.Run(d, MyRouter{})
+m := routereplay.Compute("my-router", results)
 fmt.Println(m.String())
 ```
 
-> Note: `internal/` packages are importable only from within this module. v0.1.0 moves them to `pkg/` once the API settles.
+`pkg/routereplay` is the stable surface. Everything under `internal/` may change
+between minor versions.
+
+## Development
+
+```sh
+make test      # go test ./...
+make race      # go test -race ./...
+make cover     # coverage summary per package
+make bench     # benchmarks
+make vet       # go vet ./...
+make fmt       # gofmt -l -w .
+make build     # binary in ./bin/routereplay
+make demo      # the built-in fixture
+make all       # vet, test, build
+```
 
 ## Status: v0.0.1
 
 Working today:
 
-- deterministic dataset loading with validation
+- deterministic dataset loading with validation, plus a JSON Schema
 - replay driver with sorted, reproducible intent order
 - five metrics: fill rate, surplus/shortfall bps, latency percentiles, fee, gas
 - composite score in [0, 100] with a printed formula
 - hard disqualification on any MinOut violation
-- markdown and JSON reports
-- five reference strategies
-- 44 tests across router, replay, score, strategies and report
+- markdown and JSON reports, and a JSON reader so scorecards can be compared
+- regression mode: `diff` with `--fail-on-regression` for a CI gate
+- stable public API in `pkg/routereplay` for third-party submissions
+- five reference strategies, plus a runnable example submission
+- 78 tests across router, replay, score, diff, strategies, report, version, CLI and public API
 
 Not in v0.0.1 (see [ROADMAP.md](ROADMAP.md)):
 
 - live on-chain replay against a fork
 - real venue adapters (Uniswap, Curve, bridges)
 - a hosted leaderboard anyone can submit to
-- regression mode: run your router against last week's flow before you ship
-
-## Development
-
-```sh
-make test     # go test ./...
-make vet      # go vet ./...
-make build    # binary in ./bin/routereplay
-make demo     # the built-in fixture
-```
 
 ## License
 
