@@ -1,4 +1,5 @@
-// Package report renders a leaderboard as markdown or JSON.
+// Package report renders a leaderboard as markdown or JSON, and reads a
+// leaderboard back from JSON so two runs can be compared.
 package report
 
 import (
@@ -75,4 +76,16 @@ func Markdown(lb score.Leaderboard) string {
 // JSON renders a leaderboard as indented JSON.
 func JSON(lb score.Leaderboard) ([]byte, error) {
 	return json.MarshalIndent(lb, "", "  ")
+}
+
+// Parse reads a leaderboard back from JSON, as written by JSON.
+//
+// This is what makes `routereplay diff` possible: a scorecard is a file you can
+// keep, commit, and compare against next week's run.
+func Parse(b []byte) (score.Leaderboard, error) {
+	var lb score.Leaderboard
+	if err := json.Unmarshal(b, &lb); err != nil {
+		return score.Leaderboard{}, fmt.Errorf("report: parse leaderboard: %w", err)
+	}
+	return lb, nil
 }
