@@ -270,6 +270,10 @@ leaderboards scored by the unchanged formula above.
 - [`services/worker/`](services/worker/) — queue worker that sandboxes and scores submissions
 - [`deploy/`](deploy/README.md) — `docker compose up` for a seeded local stack
 
+## Web app
+
+The leaderboard site, submit flow and docs live in [`web/`](web/README.md) (Next.js). `cd web && npm ci && npm run dev` runs it against fixture data.
+
 ## Development
 
 ```sh
