@@ -6,6 +6,32 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- SaaS backend in new top-level directories; the harness packages, CLI,
+  formula and `pkg/routereplay` are unchanged.
+- `db/`: Postgres schema (orgs, users, memberships, hashed API keys, plans,
+  subscriptions, content-addressed datasets, strategies, submissions, runs as
+  a leased queue, scorecards, usage events, Stripe event log) with an embedded
+  migrator and `make migrate`. A check constraint makes a scorecard with any
+  MinOut violation and a non-zero score unstorable.
+- `services/api`: `/v1` HTTP API (datasets, leaderboards, strategies,
+  submissions, runs, me, usage, Stripe webhook) with bearer API-key auth,
+  per-key rate limiting, plan quotas and dataset-size limits, JSON request
+  logs with request ids, health/readiness probes and graceful shutdown.
+  Contract in `services/api/openapi.yaml`.
+- `services/worker`: N-wide, idempotent queue worker that builds submitted
+  strategies offline, runs them in a resource-limited subprocess, and scores
+  them with `internal/score`; `--dry-run` and `--once` modes. Strategies run
+  as a dedicated uid per slot (no write access to the harness or build
+  cache), stdout is capped, and git sources are limited to allowed hosts
+  that resolve to public addresses.
+- Billing: free/team/enterprise plans, Stripe subscription sync and usage
+  metering that no-op when Stripe is not configured.
+- `deploy/` and `docker-compose.yml`: multi-stage images and a seeded local
+  stack against `testdata/intents.json`.
+- Unit tests, plus Postgres integration tests behind `-tags integration`.
+
 ## [0.0.1] — 2026-12-02
 
 The first working harness. Fixed inputs, fixed formula, reproducible scores.

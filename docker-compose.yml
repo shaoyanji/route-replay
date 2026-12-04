@@ -1,0 +1,80 @@
+# Local stack: Postgres, API, worker, and a one-shot migrate + seed.
+#   docker compose up --build
+#   curl -H "Authorization: Bearer $DEMO_API_KEY" localhost:8080/v1/me
+# See deploy/README.md. Nothing here is a production secret.
+name: route-replay
+
+x-db-env: &db-env
+  DATABASE_URL: postgres://routereplay:routereplay@postgres:5432/routereplay?sslmode=disable
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine}
+    environment:
+      POSTGRES_USER: routereplay
+      POSTGRES_PASSWORD: routereplay
+      POSTGRES_DB: routereplay
+    # Loopback only: these credentials are well known.
+    ports: ["127.0.0.1:${POSTGRES_PORT:-5432}:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U routereplay -d routereplay"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    build: {context: ., dockerfile: services/api/Dockerfile, args: {GO_IMAGE: "${GO_IMAGE:-golang:1.23-alpine}"}}
+    image: route-replay/api:dev
+    command: ["migrate", "up"]
+    environment: *db-env
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  seed:
+    image: route-replay/api:dev
+    command: ["seed"]
+    environment:
+      <<: *db-env
+      DEMO_API_KEY: ${DEMO_API_KEY:-rr_demokey1_localdevelopmentonlynotasecret00}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+
+  api:
+    image: route-replay/api:dev
+    command: ["serve"]
+    environment:
+      <<: *db-env
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      STRIPE_PRICE_TEAM: ${STRIPE_PRICE_TEAM:-}
+      STRIPE_PRICE_ENTERPRISE: ${STRIPE_PRICE_ENTERPRISE:-}
+    # Loopback by default: the seeded demo key is public. Set API_BIND=0.0.0.0
+    # only with DEMO_API_KEY changed.
+    ports: ["${API_BIND:-127.0.0.1}:${API_PORT:-8080}:8080"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+
+  worker:
+    build: {context: ., dockerfile: services/worker/Dockerfile, args: {GO_IMAGE: "${GO_IMAGE:-golang:1.23-alpine}"}}
+    image: route-replay/worker:dev
+    command: ["--concurrency", "2"]
+    environment:
+      <<: *db-env
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_METER_EVENT_NAME: ${STRIPE_METER_EVENT_NAME:-}
+      GIT_ALLOWED_HOSTS: ${GIT_ALLOWED_HOSTS:-github.com,gitlab.com,codeberg.org,bitbucket.org}
+    # init reaps orphaned strategy processes; zombies would otherwise pile up
+    # under the sandbox uids (PID 1 is the worker) and count against RLIMIT_NPROC.
+    init: true
+    # Root inside the container, but only with what per-run uids need.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETUID, SETGID]
+    security_opt: ["no-new-privileges:true"]
+    deploy:
+      replicas: ${WORKER_REPLICAS:-2}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+
+volumes:
+  pgdata:

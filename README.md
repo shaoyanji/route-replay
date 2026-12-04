@@ -259,6 +259,17 @@ fmt.Println(m.String())
 `pkg/routereplay` is the stable surface. Everything under `internal/` may change
 between minor versions.
 
+## SaaS platform
+
+A multi-tenant backend runs the same harness as a service: orgs upload
+datasets, submit strategies (git commit or a single Go file), and get
+leaderboards scored by the unchanged formula above.
+
+- [`db/`](db/) — Postgres schema and migrations (`make migrate`)
+- [`services/api/`](services/api/) — authenticated HTTP API; contract in [`openapi.yaml`](services/api/openapi.yaml)
+- [`services/worker/`](services/worker/) — queue worker that sandboxes and scores submissions
+- [`deploy/`](deploy/README.md) — `docker compose up` for a seeded local stack
+
 ## Web app
 
 The leaderboard site, submit flow and docs live in [`web/`](web/README.md) (Next.js). `cd web && npm ci && npm run dev` runs it against fixture data.
