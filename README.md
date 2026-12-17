@@ -4,10 +4,12 @@
 
 [![ci](https://github.com/shaoyanji/route-replay/actions/workflows/ci.yml/badge.svg)](https://github.com/shaoyanji/route-replay/actions/workflows/ci.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/shaoyanji/route-replay.svg)](https://pkg.go.dev/github.com/shaoyanji/route-replay/pkg/routereplay)
-[![Go 1.23+](https://img.shields.io/badge/go-1.23%2B-00ADD8.svg)](https://go.dev/dl/)
+[![Go 1.23.4+](https://img.shields.io/badge/go-1.23.4%2B-00ADD8.svg)](https://go.dev/dl/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 A neutral harness that replays historical swap intents through any routing strategy and scores it on fill rate, realised surplus, latency, fee and gas. Publish the leaderboard, and any team can submit a router to the same measurement.
+
+The demo report starts with:
 
 ```
 $ routereplay demo
@@ -64,7 +66,7 @@ The full derivation, including why each weight is what it is and what the satura
 
 ## Install
 
-Requires Go 1.23+.
+Requires Go 1.23.4 or newer.
 
 ```sh
 go install github.com/shaoyanji/route-replay/cmd/routereplay@latest
@@ -116,6 +118,8 @@ routereplay run --dataset testdata/intents.json --json head.json
 routereplay diff --base base.json --head head.json --fail-on-regression
 ```
 
+Excerpt from a diff with one regression:
+
 ```
 # Route replay diff
 
@@ -130,8 +134,9 @@ head: `sample: 8 intents across three pairs` (8 intents)
 ```
 
 A change counts as a regression when the composite score drops, when a strategy
-disappears, or when it gains a MinOut violation — even if its other numbers
-improved. `--fail-on-regression` exits 1, which is what a CI gate needs.
+disappears, or when it goes from no MinOut violations to at least one — even
+if its other numbers improved. Score differences are rounded to two decimal
+places. `--fail-on-regression` exits 1 when the diff finds a regression.
 
 ## Submitting a router
 
@@ -175,7 +180,7 @@ A complete, runnable submission lives in [examples/custom-router](examples/custo
 go run ./examples/custom-router
 ```
 
-Two rules, both enforced by how the harness works:
+Two rules for reproducible results; the CLI does not enforce them:
 
 1. **`Quote` must be deterministic on the intent.** No wall clock, no randomness, no dependence on call order. If your router needs state, derive it from the intent.
 2. **`Quote` must not mutate shared state.** The harness runs strategies in sequence over one dataset; a router that carries state between calls produces a score nobody can reproduce.
@@ -184,11 +189,11 @@ Two rules, both enforced by how the harness works:
 
 ```json
 {
-  "name": "sample: 8 intents across three pairs",
+  "name": "example: one USDC/WETH intent",
   "description": "A small synthetic dataset for testing the harness.",
   "chain": "ethereum",
   "from": 1764000000,
-  "to": 1764000420,
+  "to": 1764000060,
   "intents": [
     {
       "id": "i-001",
@@ -204,9 +209,9 @@ Two rules, both enforced by how the harness works:
 }
 ```
 
-Amounts are decimal **strings** in the token's smallest unit, never floats. A 1e18-wei amount does not survive a JSON float round trip, and a harness that loses precision in its inputs cannot be trusted with its outputs.
+Amounts are decimal **strings** in the token's smallest unit, never floats. Large integers such as 1,000,000,000,000,000,001 wei can lose precision when parsed as floats.
 
-`validate` rejects a dataset with duplicate intent ids, a self-swap, a non-integer amount, or an `amount_in` token that does not match `token_in`. The machine-readable schema is [schema/dataset.schema.json](schema/dataset.schema.json) (JSON Schema 2020-12), so an editor can validate a dataset as you write it.
+`validate` rejects empty datasets, duplicate or missing intent ids, self-swaps, and an `amount_in` with a non-integer value or a token that does not match `token_in`. The machine-readable schema is [schema/dataset.schema.json](schema/dataset.schema.json) (JSON Schema 2020-12), so an editor can check the JSON structure as you write it. See [dataset provenance](docs/datasets.md) for how to describe the source and time window.
 
 ## Reference strategies
 
@@ -301,7 +306,7 @@ Working today:
 - regression mode: `diff` with `--fail-on-regression` for a CI gate
 - stable public API in `pkg/routereplay` for third-party submissions
 - five reference strategies, plus a runnable example submission
-- 77 tests across router, replay, score, diff, strategies, report, version, CLI and public API
+- tests across the harness, CLI, public API and backend services
 
 Not in v0.0.1 (see [ROADMAP.md](ROADMAP.md)):
 
